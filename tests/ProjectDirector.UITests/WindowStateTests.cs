@@ -8,8 +8,6 @@ using System.Numerics;
 using ktsu.AppDataStorage;
 using ktsu.ImGui.App;
 
-using Silk.NET.Windowing;
-
 /// <summary>
 /// The window's size, position and layout, which the application saves whenever the window moves
 /// or resizes, and starts the next run with.
@@ -27,7 +25,7 @@ public sealed class WindowStateTests
 			{
 				Size = new Vector2(1600, 1000),
 				Pos = new Vector2(2000, 150),
-				LayoutState = WindowState.Maximized,
+				LayoutState = WindowLayoutState.Maximized,
 			};
 			Assert.AreNotEqual(saved.LayoutState, new ImGuiAppWindowState().LayoutState, "The default layout is already maximized, so this would prove nothing.");
 
