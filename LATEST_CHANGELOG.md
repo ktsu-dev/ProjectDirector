@@ -1,6 +1,6 @@
-## v1.5.5-pre.5 (prerelease)
+## v1.5.5 (patch)
 
-Changes since v1.5.5-pre.4:
+Changes since v1.5.4:
 
-- Bump TestableIO.System.IO.Abstractions.TestingHelpers from 23.1.0 to 23.1.1 (dependabot[bot])
+- [patch] Move to ImGui.App 4.0.0 and drop Silk.NET (Claude)
 

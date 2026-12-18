@@ -1,3 +1,9 @@
+## v1.5.5 (patch)
+
+Changes since v1.5.4:
+
+- [patch] Move to ImGui.App 4.0.0 and drop Silk.NET (Claude)
+
 ## v1.5.5-pre.5 (prerelease)
 
 Changes since v1.5.5-pre.4:
