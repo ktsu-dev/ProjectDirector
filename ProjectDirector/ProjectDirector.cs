@@ -5,7 +5,6 @@ namespace ktsu.ProjectDirector;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Numerics;
 using System.Text;
@@ -749,26 +748,13 @@ internal sealed class ProjectDirector
 				{
 					if (ImGui.Button("Open in GHD", new Vector2(FieldWidth, 0)))
 					{
-						_ = Process.Start(new ProcessStartInfo()
-						{
-							FileName = "github",
-							Arguments = repo.LocalPath,
-							UseShellExecute = true,
-							WindowStyle = ProcessWindowStyle.Hidden,
-							Verb = "open",
-						});
+						_ = Launcher.TryOpen("github", repo.LocalPath, QueueLog, hideWindow: true);
 					}
 
 					ImGui.SameLine();
 					if (ImGui.Button("Open in Explorer", new Vector2(FieldWidth, 0)))
 					{
-						_ = Process.Start(new ProcessStartInfo()
-						{
-							FileName = "explorer",
-							Arguments = repo.LocalPath,
-							UseShellExecute = true,
-							Verb = "open",
-						});
+						_ = Launcher.TryOpen("explorer", repo.LocalPath, QueueLog);
 					}
 
 					//int fetchInterval = repo.MinFetchIntervalSeconds;
@@ -942,15 +928,7 @@ internal sealed class ProjectDirector
 
 			if (ImGui.MenuItem("Explore Dev Directory", !string.IsNullOrEmpty(Options.DevDirectory)))
 			{
-				using Process p = new()
-				{
-					StartInfo = new()
-					{
-						FileName = "explorer.exe",
-						Arguments = Options.DevDirectory,
-					}
-				};
-				_ = p.Start();
+				_ = Launcher.TryOpen("explorer.exe", Options.DevDirectory, QueueLog);
 			}
 
 			ImGui.Separator();
