@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Numerics;
 using System.Text;
@@ -2021,6 +2022,19 @@ internal sealed class ProjectDirector
 		}
 	}
 
+	/// <summary>
+	/// Gets the line number the side-by-side diff shows beside a line.
+	/// </summary>
+	/// <param name="lineIndex">The line's 0-based index into the file's pieces, or a negative value for a filler row.</param>
+	/// <returns>The 1-based line number an editor and a <c>git diff</c> hunk header use, or null for a filler row.</returns>
+	/// <remarks>
+	/// Every caller passes an index into DiffPlex's <c>PiecesOld</c> or <c>PiecesNew</c>, which count
+	/// from 0. Showing it as given labelled the first line <c>0</c> and put every hunk one line above
+	/// where an editor finds it.
+	/// </remarks>
+	internal static string? DiffLineNumber(int lineIndex) =>
+		lineIndex >= 0 ? (lineIndex + 1).ToString(CultureInfo.InvariantCulture) : null;
+
 	private static void ShowDiffLines(IEnumerable<string> lines, int lineIndex, string prefix, Vector4 color)
 	{
 		foreach (string line in lines)
@@ -2028,9 +2042,10 @@ internal sealed class ProjectDirector
 			if (ImGui.TableNextColumn())
 			{
 				ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.ColorConvertFloat4ToU32(color));
-				if (lineIndex >= 0)
+				if (DiffLineNumber(lineIndex) is string number)
 				{
-					ImGui.TextUnformatted($"{lineIndex++}");
+					ImGui.TextUnformatted(number);
+					lineIndex++;
 				}
 			}
 
