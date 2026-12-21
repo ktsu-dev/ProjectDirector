@@ -66,6 +66,36 @@ public sealed class RepoBrowsingTests
 			entries.ToArray());
 	}
 
+	/// <summary>
+	/// Both browsers offer Propagate, Give/Take and X on every row they list, so listing <c>.git</c>
+	/// put a repository's object store one click away from being copied over or deleted.
+	/// </summary>
+	[TestMethod]
+	public void List_TheRepoRoot_LeavesOutTheGitDirectory()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, ".git", "objects"));
+
+		Collection<RelativePath> entries = RepoBrowsing.List(_repoA, string.Empty);
+
+		CollectionAssert.AreEquivalent(new[] { Entry("only"), Entry("src") }, entries.ToArray());
+	}
+
+	/// <summary>
+	/// A worktree or a submodule has a <c>.git</c> file rather than a folder, and it names the
+	/// repository that holds its history, so it is git's own storage just the same.
+	/// </summary>
+	[TestMethod]
+	public void List_ASubmoduleFolder_LeavesOutItsGitFile()
+	{
+		File.WriteAllText(Path.Join(_repoA, "src", ".git"), "gitdir: ../.git/modules/src\n");
+
+		Collection<RelativePath> entries = RepoBrowsing.List(_repoA, "src");
+
+		CollectionAssert.AreEquivalent(
+			new[] { Entry(Path.Join("src", "Inner")), Entry(Path.Join("src", "a.cs")) },
+			entries.ToArray());
+	}
+
 	[TestMethod]
 	public void List_AFolderTheRepoDoesNotHave_ReturnsNothing()
 	{
