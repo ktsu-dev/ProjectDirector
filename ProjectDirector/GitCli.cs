@@ -3,6 +3,7 @@
 namespace ktsu.ProjectDirector;
 
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Text;
 
 using ktsu.RunCommand;
@@ -247,12 +248,10 @@ internal static class GitCli
 			return paths;
 		}
 
-		foreach (string path in result.Output.Split('\0'))
+		// Keep the first of any repeated path, so each conflicted file is named once.
+		foreach (string path in result.Output.Split('\0').Where(path => path.Length > 0).Distinct(StringComparer.Ordinal))
 		{
-			if (path.Length > 0 && !paths.Contains(path))
-			{
-				paths.Add(path);
-			}
+			paths.Add(path);
 		}
 
 		return paths;
