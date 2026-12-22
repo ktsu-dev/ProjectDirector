@@ -1066,6 +1066,9 @@ internal sealed class ProjectDirector
 	/// The client's credentials are assigned for every owner, including one with no token of its own
 	/// and one that was only just added, or the previous owner's identity carries into this one. An
 	/// owner GitHub refuses is logged and left as it was, so a scan carries on with the next owner.
+	/// The owner's clone status is refreshed here rather than by the caller, so every path that adds
+	/// repositories, Add New GitHub Owner included, records the ones already cloned under the dev directory. Without
+	/// it they showed as not cloned and Fetch All, Pull All and the background fetch skipped them.
 	/// </remarks>
 	internal static bool SyncOwner(GitHubClient client, ProjectDirectorOptions options, GitHubOwnerName owner, GitHubToken ownerToken, Action<string> log)
 	{
@@ -1083,6 +1086,11 @@ internal sealed class ProjectDirector
 
 		options.GitHubOwnerInfo[owner] = fetched.Owner!;
 		MergeRemoteRepos(options.Repos, options.DevDirectory, owner, fetched.Repos);
+		foreach (GitRepository repo in options.Repos.Values.Where(repo => repo is GitHubRepository gitHubRepo && gitHubRepo.OwnerName == owner).ToArray())
+		{
+			_ = UpdateClonedStatus(options, repo);
+		}
+
 		return true;
 	}
 
@@ -1170,18 +1178,29 @@ internal sealed class ProjectDirector
 
 	private void UpdateClonedStatus()
 	{
-		bool changed = false;
-		foreach ((FullyQualifiedGitHubRepoName _, GitRepository repo) in Options.Repos)
-		{
-			changed |= UpdateClonedStatus(repo);
-		}
-
-		changed |= PruneStaleClonedRepos(Options.ClonedRepos, Options.Repos);
-
-		if (changed)
+		if (UpdateClonedStatus(Options))
 		{
 			QueueSaveOptions();
 		}
+	}
+
+	/// <summary>
+	/// Records, from disk, which of the known repositories are cloned.
+	/// </summary>
+	/// <param name="options">The options whose repositories are checked and whose clones are updated.</param>
+	/// <returns><see langword="true"/> if any repository's clone status changed.</returns>
+	internal static bool UpdateClonedStatus(ProjectDirectorOptions options)
+	{
+		Ensure.NotNull(options);
+
+		bool changed = false;
+		foreach ((FullyQualifiedGitHubRepoName _, GitRepository repo) in options.Repos)
+		{
+			changed |= UpdateClonedStatus(options, repo);
+		}
+
+		changed |= PruneStaleClonedRepos(options.ClonedRepos, options.Repos);
+		return changed;
 	}
 
 	/// <summary>
@@ -1244,18 +1263,20 @@ internal sealed class ProjectDirector
 		return stale.Count > 0;
 	}
 
+	private bool UpdateClonedStatus(GitRepository repo) => UpdateClonedStatus(Options, repo);
+
 	[System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0045:Convert to conditional expression", Justification = "<Pending>")]
-	private bool UpdateClonedStatus(GitRepository repo)
+	private static bool UpdateClonedStatus(ProjectDirectorOptions options, GitRepository repo)
 	{
 		FullyQualifiedLocalRepoPath repoPath = repo.LocalPath;
-		bool wasCloned = Options.ClonedRepos.ContainsKey(repoPath);
+		bool wasCloned = options.ClonedRepos.ContainsKey(repoPath);
 		bool isCloned = GitCli.IsRepository(repoPath);
 
 		if (isCloned)
 		{
 			if (repo is GitHubRepository gitHubRepo)
 			{
-				Options.ClonedRepos[repoPath] = GetFullyQualifiedRepoName(gitHubRepo.OwnerName, gitHubRepo.RepoName);
+				options.ClonedRepos[repoPath] = GetFullyQualifiedRepoName(gitHubRepo.OwnerName, gitHubRepo.RepoName);
 			}
 			else
 			{
@@ -1264,7 +1285,7 @@ internal sealed class ProjectDirector
 		}
 		else
 		{
-			_ = Options.ClonedRepos.Remove(repoPath);
+			_ = options.ClonedRepos.Remove(repoPath);
 		}
 
 		return wasCloned != isCloned;
