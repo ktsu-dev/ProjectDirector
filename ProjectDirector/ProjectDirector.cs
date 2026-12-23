@@ -1157,7 +1157,11 @@ internal sealed class ProjectDirector
 				repos[repoName] = repo;
 				if (repo is GitHubRepository gitHubRepo)
 				{
-					gitHubRepo.OwnerName = owner;
+					// The key above is GitHub's own spelling of the owner, so the owner name is too. GitHub
+					// logins are case-insensitive, so the owner as typed (or as a clone's remote spells it)
+					// can differ in case, and every name rebuilt from it would then miss the key (#451).
+					string? login = remoteRepo.Owner?.Login;
+					gitHubRepo.OwnerName = string.IsNullOrEmpty(login) ? owner : GitHubOwnerName.Create<GitHubOwnerName>(login);
 					gitHubRepo.RepoName = GitHubRepoName.Create<GitHubRepoName>(remoteRepo.Name);
 				}
 				else

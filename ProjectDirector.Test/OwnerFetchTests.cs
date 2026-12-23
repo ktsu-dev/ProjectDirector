@@ -170,6 +170,44 @@ public sealed class OwnerFetchTests
 		Assert.AreEqual(Path.GetFullPath(Path.Join(dev, "ktsu-dev", "Alpha")), (string)alpha.LocalPath);
 	}
 
+	/// <summary>
+	/// GitHub logins are case-insensitive, so an owner typed as <c>KTSU-DEV</c> lists the same
+	/// repositories as <c>ktsu-dev</c>. The repositories are keyed by the canonical names GitHub
+	/// returns, and every name rebuilt from a repository's owner and name has to land on one of those
+	/// keys: otherwise the clone is never fetched, Clone is offered for it, and clicking a sibling
+	/// throws on the render thread (#451).
+	/// </summary>
+	[TestMethod]
+	public void AnOwnerTypedInOtherCaseIsRecordedUnderGitHubsSpelling()
+	{
+		using FakeGitHub fake = new(path => path switch
+		{
+			_ when path.EndsWith("/users/KTSU-DEV", StringComparison.Ordinal) => (200, """{"login":"ktsu-dev","id":1,"type":"User"}"""),
+			_ when path.EndsWith("/users/KTSU-DEV/repos", StringComparison.Ordinal) => (200, $"[{RepoJson("ktsu-dev", "Foo")},{RepoJson("ktsu-dev", "Bar")}]"),
+			_ => (404, """{"message":"not routed"}"""),
+		});
+
+		ProjectDirector.OwnerFetchResult result = ProjectDirector.FetchOwner(ClientFor(fake.BaseAddress), Owner("KTSU-DEV"));
+		Assert.IsNull(result.Failure, result.Failure);
+
+		string dev = Path.Join(Path.GetTempPath(), $"ktsu_pd_{Guid.NewGuid():N}");
+		Dictionary<FullyQualifiedGitHubRepoName, GitRepository> repos = [];
+		ProjectDirector.MergeRemoteRepos(repos, AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(dev), Owner("KTSU-DEV"), result.Repos);
+
+		foreach ((FullyQualifiedGitHubRepoName key, GitRepository repo) in repos)
+		{
+			GitHubRepository gitHubRepo = (GitHubRepository)repo;
+			Assert.AreEqual(Owner("ktsu-dev"), gitHubRepo.OwnerName);
+			Assert.AreEqual(key, FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>($"{gitHubRepo.OwnerName}.{gitHubRepo.RepoName}"));
+		}
+
+		GitRepository foo = repos[FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("ktsu-dev.Foo")];
+		foreach ((FullyQualifiedGitHubRepoName siblingKey, GitRepository _) in ProjectDirector.PairSiblings(foo, repos.Values))
+		{
+			Assert.IsTrue(repos.ContainsKey(siblingKey), $"sibling key {siblingKey} is not a known repository");
+		}
+	}
+
 	[TestMethod]
 	public void SyncingARefusedOwnerLogsItAndLeavesTheOptionsAlone()
 	{
