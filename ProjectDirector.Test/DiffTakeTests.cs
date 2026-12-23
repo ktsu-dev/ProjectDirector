@@ -191,6 +191,84 @@ public sealed class DiffTakeTests
 		}
 	}
 
+	/// <summary>
+	/// The writer used one line ending, the first one in the file, for every line, so a file whose
+	/// first line was LF and the rest CRLF came back all LF and git showed every line as changed.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockKeepsEachUntouchedLinesOwnEnding()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.txt");
+			string right = Path.Join(root, "right.txt");
+			File.WriteAllBytes(left, Bytes("a\nb\nC\nd\n"));
+			File.WriteAllBytes(right, Bytes("a\nb\r\nc\r\nd\r\n"));
+			DiffResult diff = Diff(left, right);
+
+			Assert.IsNull(DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.Single())));
+
+			CollectionAssert.AreEqual(Bytes("a\nb\r\nC\nd\r\n"), File.ReadAllBytes(right));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// The common case from the issue: a CRLF file with one LF line a script appended. A take
+	/// elsewhere in the file used to rewrite that line to CRLF.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockLeavesAStrayLfLineInACrLfFileAlone()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.txt");
+			string right = Path.Join(root, "right.txt");
+			File.WriteAllBytes(left, Bytes("ONE\r\ntwo\r\nthree\r\nfour\n", bom: true));
+			File.WriteAllBytes(right, Bytes("one\r\ntwo\r\nthree\r\nfour\nfive\r\n", bom: true));
+			DiffResult diff = Diff(left, right);
+
+			Assert.IsNull(DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.First())));
+
+			CollectionAssert.AreEqual(Bytes("ONE\r\ntwo\r\nthree\r\nfour\nfive\r\n", bom: true), File.ReadAllBytes(right));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// Lines a take adds have no ending of their own in the destination, so they get the file's
+	/// first one, and a file that ends without a line break still does.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockGivesAddedLinesTheFilesFirstEndingAndKeepsAMissingFinalBreak()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.txt");
+			string right = Path.Join(root, "right.txt");
+			File.WriteAllBytes(left, Bytes("a\nx\ny\nb\nc"));
+			File.WriteAllBytes(right, Bytes("a\r\nb\nc"));
+			DiffResult diff = Diff(left, right);
+
+			Assert.IsNull(DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.Single())));
+
+			CollectionAssert.AreEqual(Bytes("a\r\nx\r\ny\r\nb\nc"), File.ReadAllBytes(right));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
 	[TestMethod]
 	[DataRow("one\r\ntwo\n", "\r\n")]
 	[DataRow("one\ntwo\r\n", "\n")]
