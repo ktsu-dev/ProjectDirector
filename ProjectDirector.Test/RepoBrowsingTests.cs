@@ -118,6 +118,34 @@ public sealed class RepoBrowsingTests
 		}
 	}
 
+	/// <summary>
+	/// The compare browser merged the two listings with <c>Union</c>, which appends the entries only
+	/// the compared repository has after all of the base's, so the rows offering Take sat out of order.
+	/// </summary>
+	[TestMethod]
+	public void Merge_EntriesOnlyTheComparedRepoHas_AreInNameOrder()
+	{
+		Collection<RelativePath> merged = RepoBrowsing.Merge(
+			[Entry("a.txt"), Entry("c.txt")],
+			[Entry("b.txt"), Entry("c.txt")]);
+
+		CollectionAssert.AreEqual(new[] { Entry("a.txt"), Entry("b.txt"), Entry("c.txt") }, merged.ToArray());
+	}
+
+	[TestMethod]
+	public void Merge_TheComparedRepoOnTheirOwn_KeepsFoldersAndFilesEachInNameOrderIgnoringCase()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoB, "src", "Alpha"));
+		File.WriteAllText(Path.Join(_repoB, "src", "B.cs"), "class B { }\n");
+
+		Collection<RelativePath> merged = RepoBrowsing.Merge(RepoBrowsing.List(_repoA, "src"), RepoBrowsing.List(_repoB, "src"));
+		RelativePath[] directories = [.. merged.Where(entry => RepoBrowsing.IsDirectory(entry, _repoA, _repoB))];
+		RelativePath[] files = [.. merged.Except(directories)];
+
+		CollectionAssert.AreEqual(new[] { Entry(Path.Join("src", "Alpha")), Entry(Path.Join("src", "Inner")) }, directories);
+		CollectionAssert.AreEqual(new[] { Entry(Path.Join("src", "a.cs")), Entry(Path.Join("src", "B.cs")) }, files);
+	}
+
 	[TestMethod]
 	public void IsDirectory_ANestedFolder_IsAFolder()
 	{

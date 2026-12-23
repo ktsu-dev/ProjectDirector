@@ -2084,7 +2084,7 @@ internal sealed class ProjectDirector
 
 	private void ShowCompareBrowser()
 	{
-		IEnumerable<RelativePath> allFilesystemEntries = BrowserContentsBase.Union(BrowserContentsCompare);
+		Collection<RelativePath> allFilesystemEntries = RepoBrowsing.Merge(BrowserContentsBase, BrowserContentsCompare);
 		string baseRoot = Options.Repos[Options.BaseRepo].LocalPath;
 		string compareRoot = Options.Repos[Options.CompareRepo].LocalPath;
 		Collection<RelativePath> directories = ListBrowserDirectories(allFilesystemEntries, baseRoot, compareRoot);
