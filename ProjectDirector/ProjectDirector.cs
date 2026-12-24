@@ -2090,6 +2090,8 @@ internal sealed class ProjectDirector
 		Collection<RelativePath> directories = ListBrowserDirectories(allFilesystemEntries, baseRoot, compareRoot);
 		Collection<RelativePath> files = allFilesystemEntries.Except(directories).ToCollection();
 
+		bool actedOn = false;
+
 		if (ImGui.BeginTable("CompareBrowser", 3, ImGuiTableFlags.Borders))
 		{
 			ImGui.TableSetupColumn("Path", ImGuiTableColumnFlags.WidthStretch, 40);
@@ -2123,10 +2125,14 @@ internal sealed class ProjectDirector
 				bool existsInA = BrowserContentsBase.Contains(path);
 				bool existsInB = BrowserContentsCompare.Contains(path);
 
+				// Every row draws the same Give/Take and X buttons. Without a scope per row they all
+				// share one ID, and only the first row's buttons ever respond to a click.
+				ImGui.PushID(path.WeakString);
+
 				ImGui.TableNextRow();
 				if (ImGui.TableNextColumn())
 				{
-					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns);
+					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap);
 					if (ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
 					{
 						GitRepository repoA = Options.Repos[Options.BaseRepo];
@@ -2147,13 +2153,16 @@ internal sealed class ProjectDirector
 				{
 					if (existsInA && ImGui.ArrowButton("##Copy", ImGuiDir.Right))
 					{
+						actedOn = true;
 						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, baseRoot, compareRoot));
 					}
 					else if (existsInB && ImGui.ArrowButton("##Copy", ImGuiDir.Left))
 					{
+						actedOn = true;
 						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, compareRoot, baseRoot));
 					}
 
+					ImGuiProbes.MarkItem(existsInA ? "give" : "take", path);
 					if (ImGui.IsItemHovered())
 					{
 						if (ImGui.BeginTooltip())
@@ -2169,13 +2178,16 @@ internal sealed class ProjectDirector
 				{
 					if (existsInA && ImGui.Button("X##Remove"))
 					{
+						actedOn = true;
 						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, baseRoot));
 					}
 					else if (existsInB && ImGui.Button("X##Remove"))
 					{
+						actedOn = true;
 						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, compareRoot));
 					}
 
+					ImGuiProbes.MarkItem("remove", path);
 					if (ImGui.IsItemHovered())
 					{
 						if (ImGui.BeginTooltip())
@@ -2186,6 +2198,8 @@ internal sealed class ProjectDirector
 						ImGui.EndTooltip();
 					}
 				}
+
+				ImGui.PopID();
 			}
 
 			foreach (RelativePath? path in files)
@@ -2193,23 +2207,28 @@ internal sealed class ProjectDirector
 				bool existsInA = BrowserContentsBase.Contains(path);
 				bool existsInB = BrowserContentsCompare.Contains(path);
 
+				ImGui.PushID(path.WeakString);
+
 				ImGui.TableNextRow();
 				if (ImGui.TableNextColumn())
 				{
-					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns);
+					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap);
 				}
 
 				if (ImGui.TableNextColumn() && existsInA != existsInB)
 				{
 					if (existsInA && ImGui.ArrowButton("##Copy", ImGuiDir.Right))
 					{
+						actedOn = true;
 						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, baseRoot, compareRoot));
 					}
 					else if (existsInB && ImGui.ArrowButton("##Copy", ImGuiDir.Left))
 					{
+						actedOn = true;
 						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, compareRoot, baseRoot));
 					}
 
+					ImGuiProbes.MarkItem(existsInA ? "give" : "take", path);
 					if (ImGui.IsItemHovered())
 					{
 						if (ImGui.BeginTooltip())
@@ -2225,13 +2244,16 @@ internal sealed class ProjectDirector
 				{
 					if (existsInA && ImGui.Button("X##Remove"))
 					{
+						actedOn = true;
 						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, baseRoot));
 					}
 					else if (existsInB && ImGui.Button("X##Remove"))
 					{
+						actedOn = true;
 						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, compareRoot));
 					}
 
+					ImGuiProbes.MarkItem("remove", path);
 					if (ImGui.IsItemHovered())
 					{
 						if (ImGui.BeginTooltip())
@@ -2242,10 +2264,19 @@ internal sealed class ProjectDirector
 						ImGui.EndTooltip();
 					}
 				}
+
+				ImGui.PopID();
 			}
 		}
 
 		ImGui.EndTable();
+
+		// The listing is otherwise rebuilt only on navigation, so a row that was just given, taken
+		// or deleted would keep its buttons, and a second click would act on what is no longer there.
+		if (actedOn)
+		{
+			SwitchCompareBrowserPath(Options.BaseRepo, Options.CompareRepo, Options.BrowsePath);
+		}
 	}
 
 #pragma warning disable CA1502
