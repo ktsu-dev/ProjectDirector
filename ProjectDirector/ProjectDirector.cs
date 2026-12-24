@@ -423,22 +423,18 @@ internal sealed class ProjectDirector
 		}
 	}
 
-	private void FetchAllReposIfStale()
-	{
-		ForgetMissingClones();
-		Options.ClonedRepos.Values.ForEach(FetchRepoIfStale);
-	}
+	private void FetchAllReposIfStale() => ForEachPresentClone(FetchRepoIfStale);
+	private void FetchAllRepos() => ForEachPresentClone(FetchRepo);
+	private void PullAllRepos() => ForEachPresentClone(PullRepo);
 
-	private void FetchAllRepos()
+	/// <summary>
+	/// Runs an action for every recorded clone, after forgetting the ones whose folder is gone.
+	/// </summary>
+	/// <param name="action">The git operation to run for each clone.</param>
+	private void ForEachPresentClone(Action<FullyQualifiedGitHubRepoName> action)
 	{
 		ForgetMissingClones();
-		Options.ClonedRepos.Values.ForEach(FetchRepo);
-	}
-
-	private void PullAllRepos()
-	{
-		ForgetMissingClones();
-		Options.ClonedRepos.Values.ForEach(PullRepo);
+		Options.ClonedRepos.Values.ForEach(action);
 	}
 
 	/// <summary>
