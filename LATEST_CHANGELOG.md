@@ -1,6 +1,6 @@
-## v1.5.5 (patch)
+## v1.5.6 (patch)
 
-Changes since v1.5.4:
+Changes since v1.5.5:
 
-- [patch] Move to ImGui.App 4.0.0 and drop Silk.NET (Claude)
+- Pin listing and comparing names with \<, \> or | now Semantics allows them (Claude)
 
