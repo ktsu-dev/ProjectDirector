@@ -453,15 +453,16 @@ public sealed class SimilarReposTests
 		}
 	}
 
-	// Windows file systems cannot hold a file name containing '<' or '>'.
+	// Windows file systems cannot hold a file name containing '<', '>' or '|'.
 	[TestMethod]
 	[OSCondition(ConditionMode.Exclude, OperatingSystems.Windows)]
-	public async Task AComparisonThatFailsStillEndsThePendingStateAndSaysWhy()
+	public async Task ATrackedNameWithAngleBracketsOrAPipeDoesNotEmptyTheComparison()
 	{
-		// A path that git tracks happily but the semantic path types refuse, which throws partway
-		// through building the comparison.
-		string a = CreateRepository([("a<b>.txt", "one\n")]);
-		string b = CreateRepository([("a<b>.txt", "two\n")]);
+		// Names git tracks happily and Linux and macOS allow, which the semantic path types used to
+		// refuse. The throw escaped the whole run, so one such file published an empty result and
+		// every other sibling's diff was lost with it (#541).
+		string a = CreateRepository([("README.md", "one\n"), ("a<b>.txt", "one\n"), ("a|b.txt", "one\n")]);
+		string b = CreateRepository([("README.md", "two\n"), ("a<b>.txt", "two\n"), ("a|b.txt", "two\n")]);
 
 		try
 		{
@@ -470,9 +471,11 @@ public sealed class SimilarReposTests
 
 			await ProjectDirector.CompareSiblingsAsync(repoA, [repoA, Repository(b, "B")], log.Enqueue).ConfigureAwait(false);
 
-			Assert.IsFalse(repoA.SimilarReposPending, "A failed comparison must not leave the panels pending.");
-			Assert.IsEmpty(repoA.SimilarRepoDiffs);
-			Assert.Contains("failed", log.Single());
+			Assert.IsFalse(repoA.SimilarReposPending);
+			Assert.DoesNotContain("failed", log.Single());
+			Assert.IsNotEmpty(ProjectDirector.FindDiff(repoA, Name("B"), RelativeFilePath.Create<RelativeFilePath>("README.md"))!.DiffBlocks, "The other shared files must still be compared.");
+			Assert.IsNotEmpty(ProjectDirector.FindDiff(repoA, Name("B"), RelativeFilePath.Create<RelativeFilePath>("a<b>.txt"))!.DiffBlocks);
+			Assert.IsNotEmpty(ProjectDirector.FindDiff(repoA, Name("B"), RelativeFilePath.Create<RelativeFilePath>("a|b.txt"))!.DiffBlocks);
 		}
 		finally
 		{
