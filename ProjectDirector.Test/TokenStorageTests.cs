@@ -62,6 +62,25 @@ public sealed class TokenStorageTests
 	}
 
 	/// <summary>
+	/// A store that fails the way a static constructor does: the runtime wraps the exception in a
+	/// <see cref="TypeInitializationException"/>, and rethrows that same wrapper on every later
+	/// access. This is how a Linux store that loads libsecret from a static constructor fails on a
+	/// host without <c>libsecret-1.so.0</c>.
+	/// </summary>
+	private sealed class TypeInitializationFailingStore(Func<Exception> inner) : ICredentialStore
+	{
+		public string Name => "TypeInitializationFailing";
+
+		public bool TryLoad(PersonaGUID persona, out Credential? credential) => throw Wrapped();
+
+		public void Save(PersonaGUID persona, Credential credential) => throw Wrapped();
+
+		public bool Remove(PersonaGUID persona) => throw Wrapped();
+
+		private TypeInitializationException Wrapped() => new("ktsu.CredentialCache.Storage.LibSecret", inner());
+	}
+
+	/// <summary>
 	/// Mirrors how <see cref="ktsu.AppDataStorage"/> writes the settings file, so a token would show
 	/// as a plain string rather than as the char array a bare serializer produces for a semantic
 	/// string.
@@ -292,6 +311,48 @@ public sealed class TokenStorageTests
 		string report = TokenStorage.DrainUnavailableReport();
 		Assert.Contains("secret store", report, StringComparison.Ordinal);
 		Assert.AreEqual(string.Empty, TokenStorage.DrainUnavailableReport());
+	}
+
+	/// <summary>
+	/// A native library that fails to load inside a static constructor arrives wrapped in a
+	/// <see cref="TypeInitializationException"/>. That is still an unusable store, so the read is
+	/// empty and reported rather than crashing startup.
+	/// </summary>
+	[TestMethod]
+	public void ReadingWhenTheStoreFailsToInitializeIsEmptyAndReported()
+	{
+		using CredentialCache unavailable = new(new TypeInitializationFailingStore(() => new DllNotFoundException("libsecret-1.so.0")));
+		TokenStorage.UseCache(unavailable);
+
+		Assert.IsTrue(TokenStorage.ReadOwnerToken(Owner("ktsu-dev")).IsEmpty());
+		Assert.IsTrue(TokenStorage.StoreUnavailable);
+		Assert.Contains("secret store", TokenStorage.DrainUnavailableReport(), StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// A write to a store that failed to initialize reports failure rather than throwing.
+	/// </summary>
+	[TestMethod]
+	public void WritingWhenTheStoreFailsToInitializeReportsFailure()
+	{
+		using CredentialCache unavailable = new(new TypeInitializationFailingStore(() => new DllNotFoundException("libsecret-1.so.0")));
+		TokenStorage.UseCache(unavailable);
+
+		Assert.IsFalse(TokenStorage.WriteOwnerToken(Owner("ktsu-dev"), Token("ghp_owner")));
+	}
+
+	/// <summary>
+	/// Only a wrapped unavailable-store failure is swallowed. A static constructor that fails for an
+	/// unrelated reason is a bug, and still propagates.
+	/// </summary>
+	[TestMethod]
+	public void AnUnrelatedTypeInitializationFailureStillPropagates()
+	{
+		using CredentialCache broken = new(new TypeInitializationFailingStore(() => new InvalidOperationException("unrelated")));
+		TokenStorage.UseCache(broken);
+
+		_ = Assert.ThrowsExactly<TypeInitializationException>(() => TokenStorage.ReadOwnerToken(Owner("ktsu-dev")));
+		Assert.IsFalse(TokenStorage.StoreUnavailable);
 	}
 
 	/// <summary>
