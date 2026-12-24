@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Linq;
 
 using ktsu.Semantics.Strings;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -278,6 +279,94 @@ public sealed class FilePropagationTests
 		Assert.IsFalse(destinations.ContainsKey(Repo("ktsu-dev/second")));
 		Assert.AreEqual(Path.Join("dev", "first", "src", ".editorconfig"), destinations[Repo("ktsu-dev/first")]);
 		Assert.AreEqual(Path.Join("dev", "third", "src", ".editorconfig"), destinations[Repo("ktsu-dev/third")]);
+	}
+
+	private static string CreateClone(string root, string name)
+	{
+		string path = Path.Join(root, name);
+		_ = Directory.CreateDirectory(path);
+		Assert.IsTrue(GitCli.Run("init", path).Succeeded, "git init failed.");
+		return path;
+	}
+
+	/// <summary>
+	/// The base repository is diffed against every known sibling, cloned or not. An uncloned one must
+	/// not be offered, or propagating creates its folder from nothing and a later Clone is refused (#453).
+	/// </summary>
+	[TestMethod]
+	public void OnlyClonedSiblingsAreOffered()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string cloned = CreateClone(root, "cloned");
+			string bareFolder = Path.Join(root, "folder");
+			_ = Directory.CreateDirectory(bareFolder);
+
+			Dictionary<FullyQualifiedGitHubRepoName, GitRepository> repos = new()
+			{
+				[Repo("ktsu-dev/cloned")] = new GitHubRepository { LocalPath = cloned.As<FullyQualifiedLocalRepoPath>() },
+				[Repo("ktsu-dev/uncloned")] = new GitHubRepository { LocalPath = Path.Join(root, "uncloned").As<FullyQualifiedLocalRepoPath>() },
+				[Repo("ktsu-dev/folder")] = new GitHubRepository { LocalPath = bareFolder.As<FullyQualifiedLocalRepoPath>() },
+			};
+
+			Collection<FullyQualifiedGitHubRepoName> offered = FilePropagation.OfferedSiblings(
+				[Repo("ktsu-dev/cloned"), Repo("ktsu-dev/uncloned"), Repo("ktsu-dev/folder"), Repo("ktsu-dev/unknown")],
+				repos);
+
+			Assert.HasCount(1, offered, "Only the cloned sibling should be offered.");
+			Assert.AreEqual(Repo("ktsu-dev/cloned"), offered[0]);
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// A repository checked when the popup opened can lose its clone before the user confirms. It is
+	/// reported as not cloned, and no folder is created at its path (#453).
+	/// </summary>
+	[TestMethod]
+	public void AnUnclonedRepositoryIsReportedAndItsFolderIsNotCreated()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string source = Path.Join(root, "source", ".editorconfig");
+			_ = Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+			File.WriteAllText(source, SourceContent);
+
+			string cloned = CreateClone(root, "cloned");
+			string uncloned = Path.Join(root, "uncloned");
+
+			Dictionary<FullyQualifiedGitHubRepoName, GitRepository> repos = new()
+			{
+				[Repo("ktsu-dev/cloned")] = new GitHubRepository { LocalPath = cloned.As<FullyQualifiedLocalRepoPath>() },
+				[Repo("ktsu-dev/uncloned")] = new GitHubRepository { LocalPath = uncloned.As<FullyQualifiedLocalRepoPath>() },
+			};
+
+			KeyValuePair<FullyQualifiedGitHubRepoName, bool>[] selection =
+			[
+				new(Repo("ktsu-dev/cloned"), true),
+				new(Repo("ktsu-dev/uncloned"), true),
+			];
+
+			Dictionary<FullyQualifiedGitHubRepoName, string> destinations =
+				FilePropagation.ResolveDestinations(selection, repos, ".editorconfig");
+			FilePropagationReport report = FilePropagation.Propagate(source, destinations, name => FilePropagation.IsCloned(name, repos));
+
+			Assert.IsTrue(File.Exists(Path.Join(cloned, ".editorconfig")), "The cloned repository should get the file.");
+			Assert.IsFalse(Directory.Exists(uncloned), "Nothing should be created under an uncloned repository's path.");
+
+			FilePropagationResult missed = report.Results.Single(result => result.Repo == Repo("ktsu-dev/uncloned"));
+			Assert.AreEqual(FilePropagation.NotCloned, missed.Failure);
+			StringAssert.Contains(report.Summarize()[0], "1 of 2", "The summary should not count the uncloned repository as a success.");
+		}
+		finally
+		{
+			Cleanup(root);
+		}
 	}
 
 	[TestMethod]
