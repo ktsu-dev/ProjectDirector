@@ -183,6 +183,27 @@ public sealed class RepoBrowsingTests
 	}
 
 	[TestMethod]
+	public void List_NamesWithAngleBracketsOrAPipe_AreListedWithTheRest()
+	{
+		// Windows file systems cannot hold these names; Linux and macOS can.
+		if (OperatingSystem.IsWindows())
+		{
+			Assert.Inconclusive("Windows file systems cannot hold a file name containing '<', '>' or '|'.");
+			return;
+		}
+
+		// The semantic path types used to refuse these names, and the throw escaped List. The
+		// constructor lists the saved BaseRepo, so every launch crashed until the settings file
+		// was edited by hand (#540).
+		File.WriteAllText(Path.Join(_repoA, "notes <draft>.md"), "draft\n");
+		File.WriteAllText(Path.Join(_repoA, "a|b.txt"), "pipe\n");
+
+		Collection<RelativePath> entries = RepoBrowsing.List(_repoA, string.Empty);
+
+		Assert.AreEqual("a|b.txt, notes <draft>.md, only, src", string.Join(", ", entries));
+	}
+
+	[TestMethod]
 	public void Delete_AFolder_RemovesItRatherThanThrowing()
 	{
 		string? failure = RepoBrowsing.Delete(Entry("only"), _repoA);
