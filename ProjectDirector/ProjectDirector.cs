@@ -953,7 +953,9 @@ internal sealed class ProjectDirector
 		}
 
 		ImGui.SameLine();
-		if (ImGui.Button("Pull All"))
+		bool pullAll = ImGui.Button("Pull All");
+		ImGuiProbes.MarkItem("Pull All");
+		if (pullAll)
 		{
 			PullAllRepos();
 		}
