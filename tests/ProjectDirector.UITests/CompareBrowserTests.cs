@@ -2,10 +2,7 @@
 
 namespace ktsu.ProjectDirector.UITests;
 
-using System.Diagnostics;
-
 using ktsu.ProjectDirector.UITests.Gallery;
-using ktsu.Semantics.Paths;
 
 /// <summary>
 /// Drives the compare browser's per-row Give, Take and X buttons, which every row draws alike.
@@ -13,7 +10,6 @@ using ktsu.Semantics.Paths;
 [TestClass]
 public sealed class CompareBrowserTests
 {
-	private const string Owner = "ktsu-dev";
 	private const string Base = "Base";
 	private const string Compare = "Compare";
 
@@ -21,10 +17,16 @@ public sealed class CompareBrowserTests
 	// with the first row swallows.
 	private static readonly string[] OnlyInBase = ["first.txt", "second.txt"];
 
+	private const string OnlyInCompare = "theirs.txt";
+
+	private const string OnlyInBaseDirectory = "docs";
+
 	private static string Root { get; } = Path.Combine(Path.GetTempPath(), $"projectdirector-compare-browser-{Guid.NewGuid():N}");
 
 	[TestCleanup]
-	public void DeleteRepositories()
+	public void Cleanup() => DeleteRepositories();
+
+	private static void DeleteRepositories()
 	{
 		if (Directory.Exists(Root))
 		{
@@ -69,6 +71,42 @@ public sealed class CompareBrowserTests
 		Assert.IsTrue(IsDrawn(app, $"give/{OnlyInBase[1]}"), "A row nothing was done to lost its Give button.");
 	}
 
+	[TestMethod]
+	public void TakingARow_CopiesTheFileIntoTheBaseRepository()
+	{
+		using GalleryApp app = StartComparing();
+
+		app.Harness.Click($"take/{OnlyInCompare}");
+		app.Harness.Step(2);
+
+		Assert.IsTrue(File.Exists(Path.Combine(PathOf(Base), OnlyInCompare)), "Taking the row did not copy its file into the base repository.");
+		Assert.IsFalse(IsDrawn(app, $"take/{OnlyInCompare}"), "A row that now exists on both sides still offers Take.");
+	}
+
+	[TestMethod]
+	public void DeletingADirectoryRow_DeletesThatDirectory()
+	{
+		using GalleryApp app = StartComparing();
+
+		app.Harness.Click($"remove/{OnlyInBaseDirectory}");
+		app.Harness.Step(2);
+
+		Assert.IsFalse(Directory.Exists(Path.Combine(PathOf(Base), OnlyInBaseDirectory)), "Deleting the directory row did not delete it.");
+		Assert.IsFalse(IsDrawn(app, $"remove/{OnlyInBaseDirectory}"), "A deleted directory is still listed with its X.");
+	}
+
+	[TestMethod]
+	public void ClickingADirectoryRow_OpensThatDirectory()
+	{
+		using GalleryApp app = StartComparing();
+
+		app.Harness.Click($"compare-dir/{OnlyInBaseDirectory}");
+		app.Harness.Step(2);
+
+		Assert.AreEqual(OnlyInBaseDirectory, app.Options.BrowsePath.WeakString, "Clicking the directory row did not open it.");
+		Assert.IsTrue(Directory.Exists(Path.Combine(PathOf(Base), OnlyInBaseDirectory)), "Clicking the directory row deleted it.");
+	}
+
 	private static bool IsDrawn(GalleryApp app, string name) => app.Harness.Probe.WasSeenInFrame(name, app.Harness.FrameCount - 1);
 
 	private static GalleryApp StartComparing()
@@ -101,9 +139,10 @@ public sealed class CompareBrowserTests
 
 	private static void Seed()
 	{
-		DeleteRepositoriesAt(Root);
+		DeleteRepositories();
 		WriteFile(Base, "shared.txt", "shared\n");
 		WriteFile(Compare, "shared.txt", "shared\n");
+		WriteFile(Compare, OnlyInCompare, "compare\n");
 		foreach (string name in OnlyInBase)
 		{
 			WriteFile(Base, name, $"{name}\n");
@@ -111,81 +150,25 @@ public sealed class CompareBrowserTests
 
 		foreach (string repo in new[] { Base, Compare })
 		{
-			Git(PathOf(repo), "init", "--quiet", "--initial-branch=main");
-			Git(PathOf(repo), "add", "--all");
-			Git(PathOf(repo), "-c", "user.name=ktsu-dev", "-c", "user.email=tests@ktsu.dev", "commit", "--quiet", "--no-gpg-sign", "--message", "Initial commit");
-		}
-	}
-
-	private static void DeleteRepositoriesAt(string root)
-	{
-		if (Directory.Exists(root))
-		{
-			Directory.Delete(root, recursive: true);
-		}
-	}
-
-	private static ProjectDirectorOptions CreateOptions()
-	{
-		GitHubOwnerName owner = GitHubOwnerName.Create<GitHubOwnerName>(Owner);
-		ProjectDirectorOptions options = new()
-		{
-			DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(Root),
-		};
-
-		_ = options.GitHubOwners.Add(owner);
-		foreach (string name in new[] { Base, Compare })
-		{
-			GitHubRepository repo = new()
-			{
-				OwnerName = owner,
-				RepoName = GitHubRepoName.Create<GitHubRepoName>(name),
-				LocalPath = FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(PathOf(name)),
-				RemotePath = GitRemotePath.Create<GitRemotePath>($"https://github.com/{Owner}/{name}"),
-				MinFetchIntervalSeconds = 0,
-			};
-
-			options.Repos[FullName(name)] = repo;
-			options.ClonedRepos[repo.LocalPath] = FullName(name);
+			GalleryRepositories.Git(PathOf(repo), "init", "--quiet", "--initial-branch=main");
+			GalleryRepositories.Git(PathOf(repo), "add", "--all");
+			GalleryRepositories.Git(PathOf(repo), "commit", "--quiet", "--no-gpg-sign", "--message", "Initial commit");
 		}
 
-		return options;
+		// Empty, because the browser's X deletes a directory only when it holds nothing.
+		_ = Directory.CreateDirectory(Path.Combine(PathOf(Base), OnlyInBaseDirectory));
 	}
 
-	private static FullyQualifiedGitHubRepoName FullName(string repo) =>
-		FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>($"{Owner}.{repo}");
+	private static ProjectDirectorOptions CreateOptions() => GalleryRepositories.CreateOptions(Root, [Base, Compare]);
 
-	private static string PathOf(string repo) => Path.Combine(Root, Owner, repo);
+	private static FullyQualifiedGitHubRepoName FullName(string repo) => GalleryRepositories.FullName(repo);
+
+	private static string PathOf(string repo) => Path.Combine(Root, GalleryRepositories.Owner, repo);
 
 	private static void WriteFile(string repo, string relativePath, string content)
 	{
 		string path = Path.Combine(PathOf(repo), relativePath);
 		_ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 		File.WriteAllText(path, content);
-	}
-
-	private static void Git(string workingDirectory, params string[] arguments)
-	{
-		ProcessStartInfo start = new("git")
-		{
-			WorkingDirectory = workingDirectory,
-			RedirectStandardOutput = true,
-			RedirectStandardError = true,
-			UseShellExecute = false,
-		};
-
-		foreach (string argument in arguments)
-		{
-			start.ArgumentList.Add(argument);
-		}
-
-		using Process git = Process.Start(start) ?? throw new InvalidOperationException("git could not be started.");
-		string error = git.StandardError.ReadToEnd();
-		_ = git.StandardOutput.ReadToEnd();
-		git.WaitForExit();
-		if (git.ExitCode != 0)
-		{
-			throw new InvalidOperationException($"git {string.Join(' ', arguments)} failed in {workingDirectory}: {error}");
-		}
 	}
 }
