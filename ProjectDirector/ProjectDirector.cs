@@ -1596,8 +1596,8 @@ internal sealed class ProjectDirector
 		{
 			// A submodule's gitlink is tracked but is a directory on disk, as is a tracked link to
 			// one. Neither has content to diff, so the pair is left out rather than read.
-			if (!TryReadTrackedFile(repoA.LocalPath, match, out string fileContents, out string? reason)
-				|| !TryReadTrackedFile(repoB.LocalPath, match, out string otherFileContents, out reason))
+			if (!TryReadTrackedFile(repoA.LocalPath, match, out TrackedFile file, out string? reason)
+				|| !TryReadTrackedFile(repoB.LocalPath, match, out TrackedFile otherFile, out reason))
 			{
 				if (reason is not null)
 				{
@@ -1607,10 +1607,47 @@ internal sealed class ProjectDirector
 				continue;
 			}
 
-			diffs[RelativeFilePath.Create<RelativeFilePath>(match)] = Differ.Instance.CreateLineDiffs(fileContents, otherFileContents, ignoreWhitespace: false, ignoreCase: false);
+			DiffResult? diff = DiffTrackedFiles(file, otherFile);
+			if (diff is not null)
+			{
+				diffs[RelativeFilePath.Create<RelativeFilePath>(match)] = diff;
+			}
 		}
 
 		return diffs;
+	}
+
+	/// <summary>
+	/// One side of a shared file: its text, or its bytes when it is binary.
+	/// </summary>
+	/// <param name="Text">The file's text, or empty when it is binary, missing or unreadable.</param>
+	/// <param name="Binary">The file's bytes when it is binary, otherwise <see langword="null"/>.</param>
+	private readonly record struct TrackedFile(string Text, byte[]? Binary);
+
+	/// <summary>
+	/// Line-diffs two sides of a shared file, or decides that the pair has no line diff.
+	/// </summary>
+	/// <param name="file">The base repository's side.</param>
+	/// <param name="otherFile">The sibling's side.</param>
+	/// <returns>
+	/// The line diff of two text files; an empty diff for two byte-identical binaries, so they count
+	/// as exact duplicates; or <see langword="null"/> when either side is binary and they differ.
+	/// </returns>
+	/// <remarks>
+	/// A line diff of a binary offers take arrows, and a take rebuilds the file from decoded lines,
+	/// which corrupts it. A differing binary is therefore left out of the comparison rather than given
+	/// blocks, and a binary paired with a text file is never line-diffed either.
+	/// </remarks>
+	private static DiffResult? DiffTrackedFiles(TrackedFile file, TrackedFile otherFile)
+	{
+		if (file.Binary is null && otherFile.Binary is null)
+		{
+			return Differ.Instance.CreateLineDiffs(file.Text, otherFile.Text, ignoreWhitespace: false, ignoreCase: false);
+		}
+
+		return file.Binary is not null && otherFile.Binary is not null && file.Binary.AsSpan().SequenceEqual(otherFile.Binary)
+			? new([], [], [])
+			: null;
 	}
 
 	/// <summary>
@@ -1619,7 +1656,10 @@ internal sealed class ProjectDirector
 	/// </summary>
 	/// <param name="repoPath">The working tree.</param>
 	/// <param name="relativePath">The tracked path, relative to <paramref name="repoPath"/>.</param>
-	/// <param name="contents">The file's text, or empty when it is missing or cannot be read.</param>
+	/// <param name="contents">
+	/// The file's text, or its bytes when <see cref="BinaryFiles.IsBinary"/> says it is binary. Empty
+	/// text when it is missing or cannot be read.
+	/// </param>
 	/// <param name="reason">
 	/// Why an existing file could not be read, or <see langword="null"/> when there is nothing to
 	/// report: the file was read, was missing, or is a directory.
@@ -1629,9 +1669,9 @@ internal sealed class ProjectDirector
 	/// Every failure is answered rather than thrown. The whole-repository comparison runs on a task
 	/// nobody observes, and the single-file re-diff runs on the render thread.
 	/// </remarks>
-	private static bool TryReadTrackedFile(string repoPath, string relativePath, out string contents, out string? reason)
+	private static bool TryReadTrackedFile(string repoPath, string relativePath, out TrackedFile contents, out string? reason)
 	{
-		contents = string.Empty;
+		contents = new(string.Empty, null);
 		reason = null;
 
 		string fullPath = Path.Join(repoPath, relativePath);
@@ -1642,7 +1682,16 @@ internal sealed class ProjectDirector
 
 		try
 		{
-			contents = File.ReadAllText(fullPath);
+			byte[] bytes = File.ReadAllBytes(fullPath);
+			if (BinaryFiles.IsBinary(bytes))
+			{
+				contents = new(string.Empty, bytes);
+				return true;
+			}
+
+			// Decoded the way File.ReadAllText decodes: UTF-8 unless a byte order mark says otherwise.
+			using StreamReader reader = new(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+			contents = new(reader.ReadToEnd(), null);
 			return true;
 		}
 		catch (FileNotFoundException)
@@ -1660,9 +1709,9 @@ internal sealed class ProjectDirector
 		}
 	}
 
-	private static string ReadFileOrEmpty(string repoPath, string relativePath)
+	private static TrackedFile ReadFileOrEmpty(string repoPath, string relativePath)
 	{
-		_ = TryReadTrackedFile(repoPath, relativePath, out string contents, out _);
+		_ = TryReadTrackedFile(repoPath, relativePath, out TrackedFile contents, out _);
 		return contents;
 	}
 
@@ -1688,17 +1737,14 @@ internal sealed class ProjectDirector
 				: null;
 	}
 
-	private static DiffResult DiffSingleFile(GitRepository repoA, GitRepository repoB, RelativeFilePath filePath)
+	private static DiffResult? DiffSingleFile(GitRepository repoA, GitRepository repoB, RelativeFilePath filePath)
 	{
 		if (repoA == repoB || !GitCli.IsRepository(repoA.LocalPath) || !GitCli.IsRepository(repoB.LocalPath))
 		{
 			return new([], [], []);
 		}
 
-		string fileContents = ReadFileOrEmpty(repoA.LocalPath, filePath);
-		string otherFileContents = ReadFileOrEmpty(repoB.LocalPath, filePath);
-
-		return Differ.Instance.CreateLineDiffs(fileContents, otherFileContents, ignoreWhitespace: false, ignoreCase: false);
+		return DiffTrackedFiles(ReadFileOrEmpty(repoA.LocalPath, filePath), ReadFileOrEmpty(repoB.LocalPath, filePath));
 	}
 
 	/// <summary>
@@ -1709,7 +1755,7 @@ internal sealed class ProjectDirector
 	/// <param name="filePath">The file to re-diff.</param>
 	internal static void RefreshFileDiff(GitRepository repoA, GitRepository repoB, RelativeFilePath filePath)
 	{
-		DiffResult diff = DiffSingleFile(repoA, repoB, filePath);
+		DiffResult? diff = DiffSingleFile(repoA, repoB, filePath);
 		if (repoB is GitHubRepository gitHubRepo)
 		{
 			FullyQualifiedGitHubRepoName otherRepoName = GetFullyQualifiedRepoName(gitHubRepo.OwnerName, gitHubRepo.RepoName);
@@ -1720,7 +1766,16 @@ internal sealed class ProjectDirector
 			// the right answer rather than reinstating an entry that run left out.
 			if (repoA.SimilarRepoDiffs.TryGetValue(otherRepoName, out Dictionary<RelativeFilePath, DiffResult>? diffs))
 			{
-				diffs[filePath] = diff;
+				// A file that has become a differing binary has no line diff, and is left out the
+				// way a whole comparison leaves it out.
+				if (diff is null)
+				{
+					_ = diffs.Remove(filePath);
+				}
+				else
+				{
+					diffs[filePath] = diff;
+				}
 			}
 		}
 		else
