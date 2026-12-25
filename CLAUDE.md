@@ -76,6 +76,7 @@ Authentication follows from the same decision. There are no credentials in this 
 
 - **ktsu.RunCommand** - Starts the git command line, which is how all git work is done (see below)
 - **Octokit** - GitHub API (list repos, user info)
+- **ktsu.ImGuiCredentialPopups** - The masked "Set Token for {owner}" prompt (`OwnerTokenPopup`). It accepts an empty field, because storing an empty token is how a stored one is removed. `tests/ProjectDirector.UITests/OwnerTokenTests.cs` checks that it draws a mask rather than the token
 - **DiffPlex** - Line-by-line file diffing
 - **Hexa.NET.ImGui** - Immediate mode GUI framework
 - **ktsu.ImGuiApp** - Application wrapper and window management

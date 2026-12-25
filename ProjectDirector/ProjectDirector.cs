@@ -43,7 +43,7 @@ internal sealed class ProjectDirector
 	private ConcurrentQueue<string> LogQueue { get; } = new();
 	private ImGuiPopups.InputString PopupSetDevDirectory { get; } = new();
 	private ImGuiPopups.InputString PopupAddNewGitHubOwner { get; } = new();
-	private ImGuiPopups.InputString PopupSetGitHubOwnerToken { get; } = new();
+	private OwnerTokenPopup PopupSetGitHubOwnerToken { get; } = new();
 	private ImGuiPopups.Prompt PopupConfirmPull { get; } = new();
 	private ImGuiPopups.InputString PopupCommitMessage { get; } = new();
 	private Collection<RelativePath> BrowserContentsBase { get; set; } = [];
@@ -55,6 +55,13 @@ internal sealed class ProjectDirector
 	/// <c>BeginMenu</c> does not work, so the menu records the owner and the tick opens it.
 	/// </summary>
 	private GitHubOwnerName? OwnerPendingTokenPopup { get; set; }
+
+	/// <summary>
+	/// Opens the token popup for <paramref name="owner"/> on the next tick, as its entry in the
+	/// "Set GitHub Owner Token" menu does.
+	/// </summary>
+	/// <param name="owner">The owner whose token to ask for.</param>
+	internal void RequestOwnerToken(GitHubOwnerName owner) => OwnerPendingTokenPopup = owner;
 
 	/// <summary>
 	/// The clones running in the background, whose completion the tick hands to <see cref="RefreshPage"/>.
@@ -705,8 +712,7 @@ internal sealed class ProjectDirector
 			PopupSetGitHubOwnerToken.Open(
 				$"Set Token for {owner}",
 				"Personal Access Token",
-				string.Empty,
-				result => QueueLogIfAny(ApplyOwnerToken(owner, result)));
+				credential => QueueLogIfAny(ApplyOwnerToken(owner, credential is global::ktsu.CredentialCache.CredentialWithToken withToken ? withToken.Token.ToString() : string.Empty)));
 		}
 
 		Clones.RefreshIfRequested(RefreshPage);
@@ -977,7 +983,7 @@ internal sealed class ProjectDirector
 				{
 					if (ImGui.MenuItem(owner))
 					{
-						OwnerPendingTokenPopup = owner;
+						RequestOwnerToken(owner);
 					}
 				}
 
