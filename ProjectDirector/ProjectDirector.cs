@@ -1859,10 +1859,14 @@ internal sealed class ProjectDirector
 
 		ShowWholeDiffSummary(diff);
 
+		// The padding only has to apply to the child's own Begin, so it is popped whatever BeginChild
+		// returns. A child squeezed out of view returns false, and popping only on true left the
+		// style stack unbalanced, which aborts the process natively at the next End (#475).
 		ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0, 0));
-		if (ImGui.BeginChild("Diff", new(0, 0), ImGuiChildFlags.None, ImGuiWindowFlags.NoDecoration))
+		bool diffVisible = ImGui.BeginChild("Diff", new(0, 0), ImGuiChildFlags.None, ImGuiWindowFlags.NoDecoration);
+		ImGui.PopStyleVar();
+		if (diffVisible)
 		{
-			ImGui.PopStyleVar();
 			DividerDiff.Tick(dt);
 		}
 
