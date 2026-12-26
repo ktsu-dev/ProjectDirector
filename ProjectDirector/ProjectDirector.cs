@@ -85,7 +85,33 @@ internal sealed class ProjectDirector
 		OnAppMenu = ShowMenu,
 		OnMoveOrResize = WindowResized,
 		OnRender = Tick,
+		OnStart = () => ImGuiApp.SetGlobalScale(RestorableScale(Options.UiScale)),
+		OnGlobalScaleChanged = UiScaleChanged,
 	};
+
+	/// <summary>The smallest scale <see cref="ImGuiApp.SetGlobalScale"/> accepts.</summary>
+	internal const float UiScaleMin = 0.5f;
+
+	/// <summary>The largest scale <see cref="ImGuiApp.SetGlobalScale"/> accepts.</summary>
+	internal const float UiScaleMax = 3f;
+
+	/// <summary>
+	/// Brings a saved UI scale into the range <see cref="ImGuiApp.SetGlobalScale"/> accepts.
+	/// </summary>
+	/// <param name="saved">The scale read from the options file.</param>
+	/// <returns>The scale to start with.</returns>
+	/// <remarks>
+	/// <see cref="ImGuiApp.SetGlobalScale"/> throws outside its range, and it runs at startup, so a
+	/// hand-edited settings file must not be able to stop the application from starting.
+	/// </remarks>
+	internal static float RestorableScale(float saved) =>
+		float.IsFinite(saved) ? Math.Clamp(saved, UiScaleMin, UiScaleMax) : 1f;
+
+	private void UiScaleChanged(float scale)
+	{
+		Options.UiScale = scale;
+		QueueSaveOptions();
+	}
 
 	private const int LogLinesMax = 100;
 
