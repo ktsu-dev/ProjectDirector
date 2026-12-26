@@ -586,6 +586,18 @@ internal sealed class ProjectDirector
 	/// </remarks>
 	private void CommitRepoAfterConfirmation(GitRepository repo)
 	{
+		Collection<string> unmerged = GitCli.ListUnmergedPaths(repo.LocalPath);
+		if (unmerged.Count > 0)
+		{
+			QueueLog($"[{DateTimeOffset.Now}] {repo.LocalPath} has unresolved merge conflicts");
+			foreach (string line in GitCli.DescribeUnmergedPaths(unmerged).Split('\n'))
+			{
+				QueueLog(line);
+			}
+
+			return;
+		}
+
 		Collection<string> changes = GitCli.ListPendingChanges(repo.LocalPath);
 		if (changes.Count == 0)
 		{
