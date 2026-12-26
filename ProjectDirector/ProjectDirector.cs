@@ -425,7 +425,90 @@ internal sealed class ProjectDirector
 
 	private void FetchAllReposIfStale() => Options.ClonedRepos.Values.ForEach(FetchRepoIfStale);
 	private void FetchAllRepos() => Options.ClonedRepos.Values.ForEach(FetchRepo);
-	private void PullAllRepos() => Options.ClonedRepos.Values.ForEach(PullRepo);
+
+	/// <summary>
+	/// Pulls every cloned repository, asking once before pulling any that has uncommitted changes.
+	/// </summary>
+	/// <remarks>
+	/// The per-repository Pull button asks first when the working tree is dirty
+	/// (<see cref="PullRepoConfirmingUncommittedChanges"/>), and Pull All used to skip that question.
+	/// Now the clean repositories are pulled straight away and the dirty ones are listed in one
+	/// prompt: pulling them anyway stays available, and skipping names each one in the log.
+	/// </remarks>
+	private void PullAllRepos()
+	{
+		(List<FullyQualifiedLocalRepoPath> clean, List<FullyQualifiedLocalRepoPath> dirty) = PartitionForPullAll(Options.ClonedRepos.Keys);
+
+		clean.ForEach(PullClonedRepo);
+
+		if (dirty.Count == 0)
+		{
+			return;
+		}
+
+		PopupConfirmPull.Open(
+			"Uncommitted Changes",
+			DescribePullAllConfirmation(dirty),
+			new Dictionary<string, Action?>
+			{
+				["Pull Anyway"] = () => dirty.ForEach(PullClonedRepo),
+				["Skip"] = () => dirty.ForEach(path => QueueLog($"[{DateTimeOffset.Now}] Skipped pulling {path}: uncommitted changes")),
+			},
+			ImGuiPopups.PromptTextLayoutType.Wrapped,
+			new Vector2(420, 0));
+	}
+
+	private void PullClonedRepo(FullyQualifiedLocalRepoPath repoPath)
+	{
+		// Looked up again rather than captured, because the prompt can be answered after a rescan.
+		if (Options.ClonedRepos.TryGetValue(repoPath, out FullyQualifiedGitHubRepoName? repoName))
+		{
+			PullRepo(repoName);
+		}
+	}
+
+	/// <summary>
+	/// Splits the repositories Pull All would pull into those it can pull straight away and those
+	/// <see cref="DecidePull"/> says the user should be asked about first.
+	/// </summary>
+	/// <param name="repoPaths">The working trees Pull All would pull into.</param>
+	/// <returns>The clean working trees, and the ones with uncommitted changes, each in input order.</returns>
+	/// <remarks>
+	/// Separated from <see cref="PullAllRepos"/> for the same reason <see cref="DecidePull"/> is:
+	/// everything around it draws ImGui, and this is the part with a rule in it.
+	/// </remarks>
+	internal static (List<FullyQualifiedLocalRepoPath> Clean, List<FullyQualifiedLocalRepoPath> Dirty) PartitionForPullAll(IEnumerable<FullyQualifiedLocalRepoPath> repoPaths)
+	{
+		List<FullyQualifiedLocalRepoPath> clean = [];
+		List<FullyQualifiedLocalRepoPath> dirty = [];
+
+		foreach (FullyQualifiedLocalRepoPath repoPath in repoPaths)
+		{
+			(DecidePull(repoPath) == PullDecision.PullNow ? clean : dirty).Add(repoPath);
+		}
+
+		return (clean, dirty);
+	}
+
+	/// <summary>
+	/// Builds the prompt Pull All shows for the repositories that have uncommitted changes.
+	/// </summary>
+	/// <param name="dirty">The working trees with uncommitted changes.</param>
+	/// <returns>The prompt text, naming every one of them.</returns>
+	internal static string DescribePullAllConfirmation(IReadOnlyCollection<FullyQualifiedLocalRepoPath> dirty)
+	{
+		StringBuilder text = new();
+		text.Append(dirty.Count == 1 ? "This repository has" : $"These {dirty.Count} repositories have")
+			.Append(" uncommitted changes:\n\n");
+
+		foreach (FullyQualifiedLocalRepoPath path in dirty)
+		{
+			text.Append(path.WeakString).Append('\n');
+		}
+
+		text.Append("\nPulling now may fail partway or leave a working tree in a confusing state. The other repositories are being pulled.\n\nPull these anyway?");
+		return text.ToString();
+	}
 
 	private void FetchRepo(FullyQualifiedGitHubRepoName repoName)
 	{
@@ -870,7 +953,9 @@ internal sealed class ProjectDirector
 		}
 
 		ImGui.SameLine();
-		if (ImGui.Button("Pull All"))
+		bool pullAll = ImGui.Button("Pull All");
+		ImGuiProbes.MarkItem("Pull All");
+		if (pullAll)
 		{
 			PullAllRepos();
 		}
