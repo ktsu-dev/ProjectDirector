@@ -423,9 +423,69 @@ internal sealed class ProjectDirector
 		}
 	}
 
-	private void FetchAllReposIfStale() => Options.ClonedRepos.Values.ForEach(FetchRepoIfStale);
-	private void FetchAllRepos() => Options.ClonedRepos.Values.ForEach(FetchRepo);
-	private void PullAllRepos() => Options.ClonedRepos.Values.ForEach(PullRepo);
+	private void FetchAllReposIfStale() => ForEachPresentClone(FetchRepoIfStale);
+	private void FetchAllRepos() => ForEachPresentClone(FetchRepo);
+	private void PullAllRepos() => ForEachPresentClone(PullRepo);
+
+	/// <summary>
+	/// Runs an action for every recorded clone, after forgetting the ones whose folder is gone.
+	/// </summary>
+	/// <param name="action">The git operation to run for each clone.</param>
+	private void ForEachPresentClone(Action<FullyQualifiedGitHubRepoName> action)
+	{
+		ForgetMissingClones();
+		Options.ClonedRepos.Values.ForEach(action);
+	}
+
+	/// <summary>
+	/// Stops treating a clone whose folder was deleted or moved outside the app as cloned, before
+	/// any git command is started against it.
+	/// </summary>
+	/// <remarks>
+	/// Otherwise the background fetch runs git against the missing folder about once a minute for
+	/// good, and each failure is a log line that pushes real output out of the capped log.
+	/// </remarks>
+	private void ForgetMissingClones()
+	{
+		Collection<FullyQualifiedLocalRepoPath> missing = PruneMissingClonedRepos(Options.ClonedRepos, Directory.Exists);
+		if (missing.Count == 0)
+		{
+			return;
+		}
+
+		foreach (FullyQualifiedLocalRepoPath path in missing)
+		{
+			QueueLog($"[{DateTimeOffset.Now}] {path} is no longer there, so it is no longer treated as cloned");
+		}
+
+		QueueSaveOptions();
+	}
+
+	/// <summary>
+	/// Removes the recorded clones whose folder no longer exists.
+	/// </summary>
+	/// <param name="clonedRepos">The recorded clones, keyed by path.</param>
+	/// <param name="directoryExists">Whether a folder exists. <see cref="Directory.Exists(string)"/> outside tests.</param>
+	/// <returns>The paths that were removed.</returns>
+	/// <remarks>
+	/// This runs on the render thread every frame, so it asks only whether the folder exists, which
+	/// is cheap, rather than whether it is still a repository, which would start a git process.
+	/// </remarks>
+	internal static Collection<FullyQualifiedLocalRepoPath> PruneMissingClonedRepos(
+		Dictionary<FullyQualifiedLocalRepoPath, FullyQualifiedGitHubRepoName> clonedRepos,
+		Func<string, bool> directoryExists)
+	{
+		Ensure.NotNull(clonedRepos);
+		Ensure.NotNull(directoryExists);
+
+		Collection<FullyQualifiedLocalRepoPath> missing = [.. clonedRepos.Keys.Where(path => !directoryExists(path))];
+		foreach (FullyQualifiedLocalRepoPath path in missing)
+		{
+			_ = clonedRepos.Remove(path);
+		}
+
+		return missing;
+	}
 
 	private void FetchRepo(FullyQualifiedGitHubRepoName repoName)
 	{

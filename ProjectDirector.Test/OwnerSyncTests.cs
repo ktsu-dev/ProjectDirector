@@ -4,7 +4,9 @@ namespace ktsu.ProjectDirector.Test;
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
+using System.Linq;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -101,6 +103,32 @@ public sealed class OwnerSyncTests
 
 		Assert.IsTrue(ProjectDirector.PruneStaleClonedRepos(cloned, repos));
 		Assert.IsEmpty(cloned);
+	}
+
+	[TestMethod]
+	public void ACloneWhoseFolderWasDeletedIsForgottenAndReported()
+	{
+		string kept = Path.Join(Path.GetTempPath(), $"ktsu_pd_kept_{Guid.NewGuid():N}");
+		string deleted = Path.Join(Path.GetTempPath(), $"ktsu_pd_deleted_{Guid.NewGuid():N}");
+		_ = Directory.CreateDirectory(kept);
+		try
+		{
+			Dictionary<FullyQualifiedLocalRepoPath, FullyQualifiedGitHubRepoName> cloned = new()
+			{
+				[LocalPath(kept)] = Name("Kept"),
+				[LocalPath(deleted)] = Name("Deleted"),
+			};
+
+			Collection<FullyQualifiedLocalRepoPath> missing = ProjectDirector.PruneMissingClonedRepos(cloned, Directory.Exists);
+
+			Assert.AreEqual(LocalPath(deleted), missing.Single());
+			Assert.AreEqual(Name("Kept"), cloned.Single().Value);
+			Assert.IsEmpty(ProjectDirector.PruneMissingClonedRepos(cloned, Directory.Exists), "A clone is reported once, not on every later fetch.");
+		}
+		finally
+		{
+			Directory.Delete(kept);
+		}
 	}
 
 	[TestMethod]
