@@ -27,12 +27,18 @@ internal static class RepoBrowsing
 	/// <remarks>
 	/// The file system's own order is whatever that file system keeps: alphabetical on NTFS, by hash
 	/// on ext4. Sorting makes the browsers read the same on every machine.
+	/// <para>
+	/// <c>.git</c> is left out wherever it appears, as the dev directory scan leaves it out. Every
+	/// listed row offers Propagate, Give/Take and X, and on <c>.git</c> those copy another
+	/// repository's object store over this one or delete its history.
+	/// </para>
 	/// </remarks>
 	internal static Collection<RelativePath> List(string repoRoot, string browsePath)
 	{
 		try
 		{
 			return [.. Directory.EnumerateFileSystemEntries(Path.Join(repoRoot, browsePath))
+				.Where(entry => !IsGitStorage(entry))
 				.Order(StringComparer.OrdinalIgnoreCase)
 				.Select(entry => RelativePath.Create<RelativePath>(Path.GetRelativePath(repoRoot, entry)))];
 		}
@@ -45,6 +51,16 @@ internal static class RepoBrowsing
 			return [];
 		}
 	}
+
+	/// <summary>
+	/// Gets whether a path is git's own storage: a <c>.git</c> folder, or the <c>.git</c> file a
+	/// worktree or submodule uses to name the repository that holds its history.
+	/// </summary>
+	/// <param name="path">The path to test.</param>
+	/// <returns><see langword="true"/> when its name is <c>.git</c>.</returns>
+	/// <remarks>Matched without regard to case, as the dev directory scan matches it.</remarks>
+	internal static bool IsGitStorage(string path) =>
+		string.Equals(Path.GetFileName(path), ".git", StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Gets whether an entry is a folder in any of the given repositories.
