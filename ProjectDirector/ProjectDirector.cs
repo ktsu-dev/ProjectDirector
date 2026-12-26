@@ -66,7 +66,15 @@ internal sealed class ProjectDirector
 	/// </summary>
 	private FetchScheduler Fetches { get; } = new(FetchScheduler.DefaultMaxConcurrent);
 
-	private static void Main(string[] _) => ImGuiApp.Start(new ProjectDirector().BuildConfig());
+	private static void Main()
+	{
+		ProjectDirector app = new();
+		ImGuiApp.Start(app.BuildConfig());
+
+		// File > Exit stops the app with ImGuiApp.Stop(), which need not pass through OnClosing, so a
+		// save still waiting out its debounce is written here too (ktsu-dev/ProjectDirector#454).
+		_ = app.FlushQueuedSave();
+	}
 
 	/// <summary>
 	/// Builds the configuration <see cref="Main"/> starts the application with.
@@ -85,6 +93,11 @@ internal sealed class ProjectDirector
 		OnAppMenu = ShowMenu,
 		OnMoveOrResize = WindowResized,
 		OnRender = Tick,
+		OnClosing = () =>
+		{
+			_ = FlushQueuedSave();
+			return true;
+		},
 	};
 
 	private const int LogLinesMax = 100;
@@ -133,7 +146,11 @@ internal sealed class ProjectDirector
 		TokenStartup startup = PrepareTokens(Options);
 		if (startup.Migrated > 0)
 		{
-			QueueSaveOptions();
+			// Saved at once rather than queued: until this save the plaintext tokens are still in the
+			// settings file, and a queued save is lost if the app closes within the debounce
+			// (ktsu-dev/ProjectDirector#454).
+			SaveOptionsInternal();
+			LastSaveOptionsTime = DateTime.UtcNow;
 		}
 
 		if (startup.Credentials is not null)
@@ -308,7 +325,28 @@ internal sealed class ProjectDirector
 	// Don't call this directly, call QueueSaveOptions instead so that we can debounce the saves and avoid saving multiple times per frame or multiple frames in a row
 	private void SaveOptionsInternal() => Options.Save();
 
-	private void QueueSaveOptions() => SaveOptionsQueuedTime = DateTime.UtcNow;
+	internal void QueueSaveOptions() => SaveOptionsQueuedTime = DateTime.UtcNow;
+
+	/// <summary>
+	/// Writes a queued save now instead of waiting out the debounce.
+	/// </summary>
+	/// <remarks>
+	/// <see cref="SaveOptionsIfRequired"/> only writes once three seconds pass with no newer change, so
+	/// a setting changed just before the window closes was never saved (ktsu-dev/ProjectDirector#454).
+	/// Called when the window closes and after <see cref="ImGuiApp.Start"/> returns.
+	/// </remarks>
+	/// <returns><see langword="true"/> when a queued save was written.</returns>
+	internal bool FlushQueuedSave()
+	{
+		if (SaveOptionsQueuedTime <= LastSaveOptionsTime)
+		{
+			return false;
+		}
+
+		SaveOptionsInternal();
+		LastSaveOptionsTime = DateTime.UtcNow;
+		return true;
+	}
 
 	/// <summary>
 	/// Writes the secret store's complaint to the log, if it has one. <see cref="TokenStorage"/>
