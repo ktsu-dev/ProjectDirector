@@ -74,8 +74,8 @@ internal static class DiffTake
 	}
 
 	/// <summary>
-	/// Writes <paramref name="lines"/> over <paramref name="path"/>, keeping the line ending and
-	/// encoding (including any byte order mark) the file already has.
+	/// Writes <paramref name="lines"/> over <paramref name="path"/>, keeping each untouched line's
+	/// ending and the encoding (including any byte order mark) the file already has.
 	/// </summary>
 	/// <param name="path">The file to overwrite.</param>
 	/// <param name="lines">The file's new lines, without terminators.</param>
@@ -99,25 +99,104 @@ internal static class DiffTake
 		}
 
 		Encoding encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-		string newLine = Environment.NewLine;
+		string existing = string.Empty;
 
 		try
 		{
 			if (File.Exists(path))
 			{
 				using StreamReader reader = new(path, encoding, detectEncodingFromByteOrderMarks: true);
-				string existing = reader.ReadToEnd();
+				existing = reader.ReadToEnd();
 				encoding = reader.CurrentEncoding;
-				newLine = DetectNewLine(existing) ?? newLine;
 			}
 
-			File.WriteAllText(path, string.Join(newLine, lines), encoding);
+			File.WriteAllText(path, JoinKeepingLineEndings([.. lines], existing), encoding);
 			return null;
 		}
 		catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
 		{
 			return failure.Message;
 		}
+	}
+
+	/// <summary>
+	/// Joins a file's new lines, ending each one the way the same line ended in the existing text.
+	/// </summary>
+	/// <param name="lines">The file's new lines, without terminators.</param>
+	/// <param name="existing">The file's current text, or an empty string when it has none.</param>
+	/// <returns>The new text.</returns>
+	/// <remarks>
+	/// A take replaces one block, so the new lines are the existing ones with a stretch in the middle
+	/// swapped out. The lines before and after that stretch are matched against the existing text
+	/// and keep their own terminators, so a file with mixed endings changes only where the block was
+	/// taken. A line in the stretch has no ending of its own to keep and gets the existing text's first
+	/// line break, or <see cref="Environment.NewLine"/> when it has none. The last line gets no
+	/// terminator, as <see cref="string.Join(string, string[])"/> gave it, because DiffPlex reports a
+	/// final line break as a trailing empty line.
+	/// </remarks>
+	internal static string JoinKeepingLineEndings(IReadOnlyList<string> lines, string existing)
+	{
+		Ensure.NotNull(lines);
+		Ensure.NotNull(existing);
+
+		(List<string> oldLines, List<string> oldEndings) = SplitKeepingLineEndings(existing);
+		string newLine = DetectNewLine(existing) ?? Environment.NewLine;
+
+		int limit = Math.Min(oldLines.Count, lines.Count);
+		int prefix = 0;
+		while (prefix < limit && oldLines[prefix] == lines[prefix])
+		{
+			prefix++;
+		}
+
+		int suffix = 0;
+		while (suffix < limit - prefix && oldLines[^(suffix + 1)] == lines[lines.Count - suffix - 1])
+		{
+			suffix++;
+		}
+
+		StringBuilder text = new();
+		for (int i = 0; i < lines.Count; i++)
+		{
+			_ = text.Append(lines[i]);
+			if (i == lines.Count - 1)
+			{
+				break;
+			}
+
+			int oldIndex = i < prefix ? i : i >= lines.Count - suffix ? i - lines.Count + oldLines.Count : -1;
+			_ = text.Append(oldIndex >= 0 && oldIndex < oldEndings.Count ? oldEndings[oldIndex] : newLine);
+		}
+
+		return text.ToString();
+	}
+
+	/// <summary>
+	/// Splits a text into lines and the line break that ends each one.
+	/// </summary>
+	/// <param name="text">The text to split.</param>
+	/// <returns>The lines, and one fewer endings: the line break after each line but the last.</returns>
+	private static (List<string> Lines, List<string> Endings) SplitKeepingLineEndings(string text)
+	{
+		List<string> lines = [];
+		List<string> endings = [];
+		int start = 0;
+		for (int i = 0; i < text.Length; i++)
+		{
+			if (text[i] is not ('\r' or '\n'))
+			{
+				continue;
+			}
+
+			int length = text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n' ? 2 : 1;
+			lines.Add(text[start..i]);
+			endings.Add(text.Substring(i, length));
+			i += length - 1;
+			start = i + 1;
+		}
+
+		lines.Add(text[start..]);
+		return (lines, endings);
 	}
 
 	/// <summary>
