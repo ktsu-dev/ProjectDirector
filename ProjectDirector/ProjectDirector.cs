@@ -932,10 +932,14 @@ internal sealed class ProjectDirector
 			{
 				PopupSetDevDirectory.Open("Set Dev Directory?", "Set Dev Directory?", Options.DevDirectory, result =>
 				{
-					if (!string.IsNullOrEmpty(result))
+					if (DevDirectoryInput.TryRead(result, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), out AbsoluteDirectoryPath? devDirectory, out string? refusal))
 					{
-						Options.DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(result);
+						Options.DevDirectory = devDirectory!;
 						QueueSaveOptions();
+					}
+					else if (refusal is not null)
+					{
+						QueueLog($"[{DateTimeOffset.Now}] Set Dev Directory: {refusal}");
 					}
 				});
 			}
