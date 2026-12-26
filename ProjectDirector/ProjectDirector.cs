@@ -2090,6 +2090,8 @@ internal sealed class ProjectDirector
 		Collection<RelativePath> directories = ListBrowserDirectories(allFilesystemEntries, baseRoot, compareRoot);
 		Collection<RelativePath> files = allFilesystemEntries.Except(directories).ToCollection();
 
+		bool actedOn = false;
+
 		if (ImGui.BeginTable("CompareBrowser", 3, ImGuiTableFlags.Borders))
 		{
 			ImGui.TableSetupColumn("Path", ImGuiTableColumnFlags.WidthStretch, 40);
@@ -2123,11 +2125,19 @@ internal sealed class ProjectDirector
 				bool existsInA = BrowserContentsBase.Contains(path);
 				bool existsInB = BrowserContentsCompare.Contains(path);
 
+				// Every row draws the same Give/Take and X buttons. Without a scope per row they all
+				// share one ID, and only the first row's buttons ever respond to a click.
+				ImGui.PushID(path.WeakString);
+
 				ImGui.TableNextRow();
 				if (ImGui.TableNextColumn())
 				{
-					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns);
-					if (ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+					// Answered by the Selectable itself rather than by hover plus a mouse press: the
+					// row lies under its own Give/Take and X, and a press on one of those would
+					// otherwise also open the directory, so the button never sees its release.
+					bool open = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap);
+					ImGuiProbes.MarkItem("compare-dir", path);
+					if (open)
 					{
 						GitRepository repoA = Options.Repos[Options.BaseRepo];
 						GitRepository repoB = Options.Repos[Options.CompareRepo];
@@ -2143,49 +2153,9 @@ internal sealed class ProjectDirector
 					}
 				}
 
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.ArrowButton("##Copy", ImGuiDir.Right))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, baseRoot, compareRoot));
-					}
-					else if (existsInB && ImGui.ArrowButton("##Copy", ImGuiDir.Left))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, compareRoot, baseRoot));
-					}
+				actedOn |= ShowCompareBrowserActions(path, existsInA, existsInB, baseRoot, compareRoot);
 
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted(existsInA ? "Give" : "Take");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
-
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, baseRoot));
-					}
-					else if (existsInB && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, compareRoot));
-					}
-
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted("Delete");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
+				ImGui.PopID();
 			}
 
 			foreach (RelativePath? path in files)
@@ -2193,59 +2163,28 @@ internal sealed class ProjectDirector
 				bool existsInA = BrowserContentsBase.Contains(path);
 				bool existsInB = BrowserContentsCompare.Contains(path);
 
+				ImGui.PushID(path.WeakString);
+
 				ImGui.TableNextRow();
 				if (ImGui.TableNextColumn())
 				{
-					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns);
+					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap);
 				}
 
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.ArrowButton("##Copy", ImGuiDir.Right))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, baseRoot, compareRoot));
-					}
-					else if (existsInB && ImGui.ArrowButton("##Copy", ImGuiDir.Left))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, compareRoot, baseRoot));
-					}
+				actedOn |= ShowCompareBrowserActions(path, existsInA, existsInB, baseRoot, compareRoot);
 
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted(existsInA ? "Give" : "Take");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
-
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, baseRoot));
-					}
-					else if (existsInB && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, compareRoot));
-					}
-
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted("Delete");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
+				ImGui.PopID();
 			}
 		}
 
 		ImGui.EndTable();
+
+		// The listing is otherwise rebuilt only on navigation, so a row that was just given, taken
+		// or deleted would keep its buttons, and a second click would act on what is no longer there.
+		if (actedOn)
+		{
+			SwitchCompareBrowserPath(Options.BaseRepo, Options.CompareRepo, Options.BrowsePath);
+		}
 	}
 
 #pragma warning disable CA1502
@@ -2386,6 +2325,69 @@ internal sealed class ProjectDirector
 		}
 
 		_ = PopupPropagateFile.ShowIfOpen();
+	}
+
+	/// <summary>
+	/// Draws a compare browser row's Give or Take arrow and its X, for an entry on one side only.
+	/// </summary>
+	/// <param name="path">The entry, relative to the repository root.</param>
+	/// <param name="existsInA">Whether the base repository has it.</param>
+	/// <param name="existsInB">Whether the compared repository has it.</param>
+	/// <param name="baseRoot">The base repository's working tree.</param>
+	/// <param name="compareRoot">The compared repository's working tree.</param>
+	/// <returns>Whether a button was clicked, so the listing needs re-reading.</returns>
+	private bool ShowCompareBrowserActions(RelativePath path, bool existsInA, bool existsInB, string baseRoot, string compareRoot)
+	{
+		if (existsInA == existsInB)
+		{
+			_ = ImGui.TableNextColumn();
+			_ = ImGui.TableNextColumn();
+			return false;
+		}
+
+		// Whichever side has the entry is the one it is given from, or deleted from.
+		string holderRoot = existsInA ? baseRoot : compareRoot;
+		string otherRoot = existsInA ? compareRoot : baseRoot;
+		bool acted = false;
+
+		if (ImGui.TableNextColumn())
+		{
+			if (ImGui.ArrowButton("##Copy", existsInA ? ImGuiDir.Right : ImGuiDir.Left))
+			{
+				acted = true;
+				LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, holderRoot, otherRoot));
+			}
+
+			ImGuiProbes.MarkItem(existsInA ? "give" : "take", path);
+			ShowTooltipIfHovered(existsInA ? "Give" : "Take");
+		}
+
+		if (ImGui.TableNextColumn())
+		{
+			if (ImGui.Button("X##Remove"))
+			{
+				acted = true;
+				LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, holderRoot));
+			}
+
+			ImGuiProbes.MarkItem("remove", path);
+			ShowTooltipIfHovered("Delete");
+		}
+
+		return acted;
+	}
+
+	private static void ShowTooltipIfHovered(string text)
+	{
+		if (ImGui.IsItemHovered())
+		{
+			if (ImGui.BeginTooltip())
+			{
+				ImGui.TextUnformatted(text);
+			}
+
+			ImGui.EndTooltip();
+		}
 	}
 
 	private void LogBrowserFailure(string action, RelativePath path, string? failure)

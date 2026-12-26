@@ -160,22 +160,31 @@ internal static class GalleryRepositories
 	/// recorded as cloned, and nothing selected.
 	/// </summary>
 	/// <returns>Fresh settings, which the application is free to modify.</returns>
-	internal static ProjectDirectorOptions CreateOptions()
+	internal static ProjectDirectorOptions CreateOptions() => CreateOptions(Root, Names);
+
+	/// <summary>
+	/// Builds settings for repositories under any root: one owner, every repository recorded as
+	/// cloned at <c>root/owner/name</c>, and nothing selected.
+	/// </summary>
+	/// <param name="root">The dev directory the repositories are under.</param>
+	/// <param name="names">The repositories, in the order the settings list them.</param>
+	/// <returns>Fresh settings, which the application is free to modify.</returns>
+	internal static ProjectDirectorOptions CreateOptions(string root, IEnumerable<string> names)
 	{
 		GitHubOwnerName owner = GitHubOwnerName.Create<GitHubOwnerName>(Owner);
 		ProjectDirectorOptions options = new()
 		{
-			DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(Root),
+			DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(root),
 		};
 
 		_ = options.GitHubOwners.Add(owner);
-		foreach (string name in Names)
+		foreach (string name in names)
 		{
 			GitHubRepository repo = new()
 			{
 				OwnerName = owner,
 				RepoName = GitHubRepoName.Create<GitHubRepoName>(name),
-				LocalPath = FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(PathOf(name)),
+				LocalPath = FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(Path.Combine(root, Owner, name)),
 				RemotePath = GitRemotePath.Create<GitRemotePath>($"https://github.com/{Owner}/{name}"),
 				MinFetchIntervalSeconds = 0,
 			};
@@ -214,7 +223,7 @@ internal static class GalleryRepositories
 	/// Runs git with every input that could vary between machines pinned: no system or user
 	/// configuration, and a fixed author, committer and date.
 	/// </summary>
-	private static void Git(string workingDirectory, params string[] arguments)
+	internal static void Git(string workingDirectory, params string[] arguments)
 	{
 		ProcessStartInfo start = new("git")
 		{
