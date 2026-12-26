@@ -47,6 +47,21 @@ internal static class RepoBrowsing
 	}
 
 	/// <summary>
+	/// Merges one folder's listings from the base and the compared repository into the compare
+	/// browser's listing.
+	/// </summary>
+	/// <param name="baseEntries">The base repository's entries, from <see cref="List"/>.</param>
+	/// <param name="compareEntries">The compared repository's entries, from <see cref="List"/>.</param>
+	/// <returns>Each entry once, in name order ignoring case, as <see cref="List"/> orders one repository.</returns>
+	/// <remarks>
+	/// <see cref="Enumerable.Union{TSource}(IEnumerable{TSource}, IEnumerable{TSource})"/> alone keeps
+	/// the base entries first and appends the compared-only ones after them, so the rows offering
+	/// Take piled up at the bottom of each group instead of sitting beside their neighbours.
+	/// </remarks>
+	internal static Collection<RelativePath> Merge(IEnumerable<RelativePath> baseEntries, IEnumerable<RelativePath> compareEntries) =>
+		[.. baseEntries.Union(compareEntries).OrderBy(entry => entry.WeakString, StringComparer.OrdinalIgnoreCase)];
+
+	/// <summary>
 	/// Gets whether an entry is a folder in any of the given repositories.
 	/// </summary>
 	/// <param name="entry">An entry from <see cref="List"/>.</param>
