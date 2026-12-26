@@ -16,13 +16,14 @@ using System.Threading.Tasks;
 /// repo browser while the render thread was enumerating them. So a finished clone only records that a
 /// refresh is wanted, and the tick that runs on the render thread takes the request and refreshes.
 /// The same record of what is in flight keeps a second click from starting another clone into the
-/// folder the first one is still writing.
+/// folder the first one is still writing. The request carries the folders that finished, because the
+/// repository selected when the refresh runs is often not the one that was cloned.
 /// </remarks>
 internal sealed class CloneTracker
 {
 	private readonly HashSet<FullyQualifiedLocalRepoPath> inFlight = [];
+	private readonly List<FullyQualifiedLocalRepoPath> completed = [];
 	private readonly Lock gate = new();
-	private int refreshRequested;
 
 	/// <summary>
 	/// Records a clone into <paramref name="localPath"/> as started, unless one already is.
@@ -51,8 +52,8 @@ internal sealed class CloneTracker
 	}
 
 	/// <summary>
-	/// Records a clone as finished, whether or not it succeeded, and asks for a refresh. Safe to call
-	/// from any thread.
+	/// Records a clone as finished, whether or not it succeeded, and asks for a refresh of its folder.
+	/// Safe to call from any thread.
 	/// </summary>
 	/// <param name="localPath">The folder that was cloned into.</param>
 	internal void Complete(FullyQualifiedLocalRepoPath localPath)
@@ -60,9 +61,11 @@ internal sealed class CloneTracker
 		lock (gate)
 		{
 			_ = inFlight.Remove(localPath);
+			if (!completed.Contains(localPath))
+			{
+				completed.Add(localPath);
+			}
 		}
-
-		_ = Interlocked.Exchange(ref refreshRequested, 1);
 	}
 
 	/// <summary>
@@ -100,15 +103,32 @@ internal sealed class CloneTracker
 	}
 
 	/// <summary>
-	/// Calls <paramref name="refresh"/> if a clone has completed since the last call. Call from the
-	/// render thread.
+	/// Calls <paramref name="refresh"/> with the folders whose clones completed since the last call,
+	/// if there are any. Call from the render thread.
 	/// </summary>
-	/// <param name="refresh">Refreshes the page.</param>
-	internal void RefreshIfRequested(Action refresh)
+	/// <param name="refresh">Refreshes what the completed clones affect.</param>
+	internal void RefreshIfRequested(Action<IReadOnlyList<FullyQualifiedLocalRepoPath>> refresh)
 	{
-		if (TakeRefreshRequest())
+		Ensure.NotNull(refresh);
+
+		IReadOnlyList<FullyQualifiedLocalRepoPath> done = TakeCompleted();
+		if (done.Count > 0)
 		{
-			refresh();
+			refresh(done);
+		}
+	}
+
+	/// <summary>
+	/// Takes the folders whose clones completed since the last call. Call from the render thread.
+	/// </summary>
+	/// <returns>Each completed folder once, in the order its clone finished; empty if none did.</returns>
+	internal IReadOnlyList<FullyQualifiedLocalRepoPath> TakeCompleted()
+	{
+		lock (gate)
+		{
+			FullyQualifiedLocalRepoPath[] done = [.. completed];
+			completed.Clear();
+			return done;
 		}
 	}
 
@@ -116,5 +136,5 @@ internal sealed class CloneTracker
 	/// Takes the pending refresh request, if any. Call from the render thread.
 	/// </summary>
 	/// <returns><see langword="true"/> once for each run of completions since the last call.</returns>
-	internal bool TakeRefreshRequest() => Interlocked.Exchange(ref refreshRequested, 0) != 0;
+	internal bool TakeRefreshRequest() => TakeCompleted().Count > 0;
 }
