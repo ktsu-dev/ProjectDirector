@@ -2,7 +2,6 @@
 
 namespace ktsu.ProjectDirector;
 
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -40,7 +39,7 @@ internal sealed class ProjectDirector
 	private ImGuiWidgets.DividerContainer DividerContainerRows { get; }
 	private ImGuiWidgets.DividerContainer DividerDiff { get; }
 	private GitHubClient GitHubClient { get; init; }
-	private ConcurrentQueue<string> LogQueue { get; } = new();
+	private LogBuffer Log { get; } = new(LogPanel.DefaultCapacity);
 	private ImGuiPopups.InputString PopupSetDevDirectory { get; } = new();
 	private ImGuiPopups.InputString PopupAddNewGitHubOwner { get; } = new();
 	private ImGuiPopups.InputString PopupSetGitHubOwnerToken { get; } = new();
@@ -86,8 +85,6 @@ internal sealed class ProjectDirector
 		OnMoveOrResize = WindowResized,
 		OnRender = Tick,
 	};
-
-	private const int LogLinesMax = 100;
 
 	public ProjectDirector()
 		: this(ProjectDirectorOptions.LoadOrCreate())
@@ -247,14 +244,7 @@ internal sealed class ProjectDirector
 		return rejected;
 	}
 
-	private void QueueLog(string logMessage)
-	{
-		LogQueue.Enqueue(logMessage);
-		while (LogQueue.Count > LogLinesMax)
-		{
-			LogQueue.TryDequeue(out _);
-		}
-	}
+	private void QueueLog(string logMessage) => Log.Add(logMessage);
 
 	/// <summary>
 	/// Reports what git did in the log panel. This is what the panel carries now that libgit2's
@@ -431,7 +421,7 @@ internal sealed class ProjectDirector
 	{
 		if (Options.Repos.TryGetValue(repoName, out GitRepository? repo))
 		{
-			FetchRepo(repo);
+			FetchRepo(repo, userStarted: true);
 		}
 	}
 
@@ -455,17 +445,26 @@ internal sealed class ProjectDirector
 	{
 		if (repo.MinFetchIntervalSeconds > 0 && (DateTime.UtcNow - repo.LastFetchTime) > TimeSpan.FromSeconds(repo.MinFetchIntervalSeconds))
 		{
-			FetchRepo(repo);
+			FetchRepo(repo, userStarted: false);
 		}
 	}
 
-	private void FetchRepo(GitRepository repo)
+	private void FetchRepo(GitRepository repo, bool userStarted)
 	{
 		FullyQualifiedLocalRepoPath repoPath = repo.LocalPath;
 
 		// Authentication is the platform credential helper's job now, which is also what makes SSH
 		// remotes work without any configuration here.
-		if (Fetches.TryRun(repoPath, () => QueueGitLog($"Fetching {repo.RemotePath}", GitCli.RunIn(repoPath, "fetch", "origin")), out _))
+		if (Fetches.TryRun(repoPath, () =>
+		{
+			// A timer-driven fetch that fetched nothing is left out, so the once-a-minute sweep
+			// doesn't push the failures the user needs to read out of the log.
+			GitResult result = GitCli.RunIn(repoPath, "fetch", "origin");
+			if (LogPanel.ShouldLogFetch(result, userStarted))
+			{
+				QueueGitLog($"Fetching {repo.RemotePath}", result);
+			}
+		}, out _))
 		{
 			// Backdated by a random amount so repositories fetched together drift apart instead of
 			// going stale on the same frame again.
@@ -852,8 +851,14 @@ internal sealed class ProjectDirector
 	{
 		if (ImGui.BeginChild("Log", new Vector2(0, 0), ImGuiChildFlags.Borders, ImGuiWindowFlags.HorizontalScrollbar))
 		{
-			LogQueue.ForEach(ImGui.TextUnformatted);
-			ImGui.SetScrollHereY(1);
+			Log.Lines.ForEach(ImGui.TextUnformatted);
+
+			// Follow new lines only from the bottom, so a user who scrolled up to read a failure
+			// isn't dragged back down on the next frame.
+			if (LogPanel.ShouldFollow(ImGui.GetScrollY(), ImGui.GetScrollMaxY()))
+			{
+				ImGui.SetScrollHereY(1);
+			}
 		}
 
 		ImGui.EndChild();
