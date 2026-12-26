@@ -210,4 +210,58 @@ public sealed class OwnerFetchTests
 		Assert.IsTrue(options.GitHubOwnerInfo.ContainsKey(Owner("alpha")));
 		Assert.IsTrue(options.Repos.ContainsKey(FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("alpha.One")));
 	}
+
+	/// <summary>
+	/// Adding an owner whose repositories are already cloned under the dev directory records those
+	/// clones straight away, so Fetch All, Pull All and the background fetch include them without a
+	/// manual Scan (ktsu-dev/ProjectDirector#536).
+	/// </summary>
+	[TestMethod]
+	public void SyncingAnOwnerRecordsItsRepositoriesAlreadyClonedUnderTheDevDirectory()
+	{
+		using FakeGitHub fake = new(path => path switch
+		{
+			_ when path.EndsWith("/users/alpha", StringComparison.Ordinal) => (200, """{"login":"alpha","id":1,"type":"User"}"""),
+			_ when path.EndsWith("/users/alpha/repos", StringComparison.Ordinal) => (200, $"[{RepoJson("alpha", "One")},{RepoJson("alpha", "Two")}]"),
+			_ => (404, """{"message":"not routed"}"""),
+		});
+		string dev = Directory.CreateDirectory(Path.Join(Path.GetTempPath(), $"ktsu_pd_{Guid.NewGuid():N}")).FullName;
+		try
+		{
+			string clone = Path.Join(dev, "alpha", "One");
+			Assert.IsTrue(GitCli.Run("init", clone).Succeeded, "git init failed.");
+			using ProjectDirectorOptions options = new()
+			{
+				DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(dev),
+			};
+
+			bool changed = ProjectDirector.SyncOwner(ClientFor(fake.BaseAddress), options, Owner("alpha"), GitHubToken.Create<GitHubToken>(string.Empty), _ => { });
+
+			Assert.IsTrue(changed);
+			FullyQualifiedLocalRepoPath clonePath = FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(Path.GetFullPath(clone));
+			Assert.HasCount(1, options.ClonedRepos, "Only the repository on disk should be recorded as cloned.");
+			Assert.IsTrue(options.ClonedRepos.TryGetValue(clonePath, out FullyQualifiedGitHubRepoName? recorded), "The existing clone should be recorded as soon as its owner is added.");
+			Assert.AreEqual(FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("alpha.One"), recorded);
+		}
+		finally
+		{
+			try
+			{
+				foreach (string file in Directory.EnumerateFiles(dev, "*", SearchOption.AllDirectories))
+				{
+					File.SetAttributes(file, FileAttributes.Normal);
+				}
+
+				Directory.Delete(dev, recursive: true);
+			}
+			catch (IOException)
+			{
+				// A best-effort cleanup of a temp directory is not worth failing a test over.
+			}
+			catch (UnauthorizedAccessException)
+			{
+				// As above.
+			}
+		}
+	}
 }
