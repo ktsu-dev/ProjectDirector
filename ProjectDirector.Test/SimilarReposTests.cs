@@ -167,6 +167,81 @@ public sealed class SimilarReposTests
 		}
 	}
 
+	/// <summary>
+	/// Two siblings whose <c>icon.png</c> differs: the image used to be line-diffed, which listed it
+	/// with take arrows that wrote it back corrupted (#467). It is left out of the comparison, and
+	/// the text file beside it is still diffed.
+	/// </summary>
+	[TestMethod]
+	public void ADifferingBinaryIsLeftOutRatherThanLineDiffed()
+	{
+		string a = CreateRepository([("shared.txt", "one\n")]);
+		string b = CreateRepository([("shared.txt", "two\n")]);
+
+		try
+		{
+			AddBinaryFile(a, "icon.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x01]);
+			AddBinaryFile(b, "icon.png", [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x02, 0x0A, 0x03]);
+
+			Dictionary<RelativeFilePath, DiffResult> diffs =
+				ProjectDirector.DiffAgainstAll(Repository(a, "A"), [new(Name("B"), Repository(b, "B"))])[Name("B")];
+
+			Assert.IsFalse(diffs.ContainsKey(RelativeFilePath.Create<RelativeFilePath>("icon.png")), "A differing binary should have no line diff.");
+			Assert.IsNotEmpty(diffs[RelativeFilePath.Create<RelativeFilePath>("shared.txt")].DiffBlocks);
+		}
+		finally
+		{
+			TryDeleteDirectory(a);
+			TryDeleteDirectory(b);
+		}
+	}
+
+	[TestMethod]
+	public void IdenticalBinariesCountAsExactDuplicates()
+	{
+		string a = CreateRepository([("shared.txt", "same\n")]);
+		string b = CreateRepository([("shared.txt", "same\n")]);
+		byte[] icon = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x01];
+
+		try
+		{
+			AddBinaryFile(a, "icon.png", icon);
+			AddBinaryFile(b, "icon.png", icon);
+
+			Dictionary<RelativeFilePath, DiffResult> diffs =
+				ProjectDirector.DiffAgainstAll(Repository(a, "A"), [new(Name("B"), Repository(b, "B"))])[Name("B")];
+
+			Assert.IsEmpty(diffs[RelativeFilePath.Create<RelativeFilePath>("icon.png")].DiffBlocks);
+		}
+		finally
+		{
+			TryDeleteDirectory(a);
+			TryDeleteDirectory(b);
+		}
+	}
+
+	[TestMethod]
+	public void ABinaryIsNotLineDiffedAgainstATextFileOfTheSameName()
+	{
+		string a = CreateRepository([("data.bin", "plain text\n")]);
+		string b = CreateRepository([("keep.txt", "x\n")]);
+
+		try
+		{
+			AddBinaryFile(b, "data.bin", [0x00, 0x01, 0x0A, 0x02]);
+
+			Dictionary<RelativeFilePath, DiffResult> diffs =
+				ProjectDirector.DiffAgainstAll(Repository(a, "A"), [new(Name("B"), Repository(b, "B"))])[Name("B")];
+
+			Assert.IsFalse(diffs.ContainsKey(RelativeFilePath.Create<RelativeFilePath>("data.bin")));
+		}
+		finally
+		{
+			TryDeleteDirectory(a);
+			TryDeleteDirectory(b);
+		}
+	}
+
 	[TestMethod]
 	public void ARepositoryThatIsNotCheckedOutComparesToNothingRatherThanThrowing()
 	{
@@ -453,15 +528,16 @@ public sealed class SimilarReposTests
 		}
 	}
 
-	// Windows file systems cannot hold a file name containing '<' or '>'.
+	// Windows file systems cannot hold a file name containing '<', '>' or '|'.
 	[TestMethod]
 	[OSCondition(ConditionMode.Exclude, OperatingSystems.Windows)]
-	public async Task AComparisonThatFailsStillEndsThePendingStateAndSaysWhy()
+	public async Task ATrackedNameWithAngleBracketsOrAPipeDoesNotEmptyTheComparison()
 	{
-		// A path that git tracks happily but the semantic path types refuse, which throws partway
-		// through building the comparison.
-		string a = CreateRepository([("a<b>.txt", "one\n")]);
-		string b = CreateRepository([("a<b>.txt", "two\n")]);
+		// Names git tracks happily and Linux and macOS allow, which the semantic path types used to
+		// refuse. The throw escaped the whole run, so one such file published an empty result and
+		// every other sibling's diff was lost with it (#541).
+		string a = CreateRepository([("README.md", "one\n"), ("a<b>.txt", "one\n"), ("a|b.txt", "one\n")]);
+		string b = CreateRepository([("README.md", "two\n"), ("a<b>.txt", "two\n"), ("a|b.txt", "two\n")]);
 
 		try
 		{
@@ -470,9 +546,11 @@ public sealed class SimilarReposTests
 
 			await ProjectDirector.CompareSiblingsAsync(repoA, [repoA, Repository(b, "B")], log.Enqueue).ConfigureAwait(false);
 
-			Assert.IsFalse(repoA.SimilarReposPending, "A failed comparison must not leave the panels pending.");
-			Assert.IsEmpty(repoA.SimilarRepoDiffs);
-			Assert.Contains("failed", log.Single());
+			Assert.IsFalse(repoA.SimilarReposPending);
+			Assert.DoesNotContain("failed", log.Single());
+			Assert.IsNotEmpty(ProjectDirector.FindDiff(repoA, Name("B"), RelativeFilePath.Create<RelativeFilePath>("README.md"))!.DiffBlocks, "The other shared files must still be compared.");
+			Assert.IsNotEmpty(ProjectDirector.FindDiff(repoA, Name("B"), RelativeFilePath.Create<RelativeFilePath>("a<b>.txt"))!.DiffBlocks);
+			Assert.IsNotEmpty(ProjectDirector.FindDiff(repoA, Name("B"), RelativeFilePath.Create<RelativeFilePath>("a|b.txt"))!.DiffBlocks);
 		}
 		finally
 		{
@@ -487,6 +565,13 @@ public sealed class SimilarReposTests
 		File.WriteAllText(Path.Join(root, "sub", "nested.txt"), contents);
 		Assert.IsTrue(GitCli.RunIn(root, "add", "--all").Succeeded, "git add failed.");
 		Assert.IsTrue(GitCli.RunIn(root, "commit", "-m", "Add nested file").Succeeded, "git commit failed.");
+	}
+
+	private static void AddBinaryFile(string root, string path, byte[] contents)
+	{
+		File.WriteAllBytes(Path.Join(root, path), contents);
+		Assert.IsTrue(GitCli.RunIn(root, "add", "--all").Succeeded, "git add failed.");
+		Assert.IsTrue(GitCli.RunIn(root, "commit", "-m", "Add binary file").Succeeded, "git commit failed.");
 	}
 
 	private static void AddGitlink(string root, string path)
