@@ -39,7 +39,7 @@ internal sealed class ProjectDirector
 	private ImGuiWidgets.DividerContainer DividerContainerRows { get; }
 	private ImGuiWidgets.DividerContainer DividerDiff { get; }
 	private GitHubClient GitHubClient { get; init; }
-	private LogBuffer Log { get; } = new(LogPanel.DefaultCapacity);
+	private LogBuffer LogQueue { get; } = new(LogPanel.DefaultCapacity);
 	private ImGuiPopups.InputString PopupSetDevDirectory { get; } = new();
 	private ImGuiPopups.InputString PopupAddNewGitHubOwner { get; } = new();
 	private OwnerTokenPopup PopupSetGitHubOwnerToken { get; } = new();
@@ -251,7 +251,7 @@ internal sealed class ProjectDirector
 		return rejected;
 	}
 
-	private void QueueLog(string logMessage) => Log.Add(logMessage);
+	private void QueueLog(string logMessage) => LogQueue.Add(logMessage);
 
 	/// <summary>
 	/// Reports what git did in the log panel. This is what the panel carries now that libgit2's
@@ -428,7 +428,7 @@ internal sealed class ProjectDirector
 	{
 		if (Options.Repos.TryGetValue(repoName, out GitRepository? repo))
 		{
-			FetchRepo(repo, userStarted: true);
+			FetchRepo(repo);
 		}
 	}
 
@@ -456,22 +456,13 @@ internal sealed class ProjectDirector
 		}
 	}
 
-	private void FetchRepo(GitRepository repo, bool userStarted)
+	private void FetchRepo(GitRepository repo, bool userStarted = true)
 	{
 		FullyQualifiedLocalRepoPath repoPath = repo.LocalPath;
 
 		// Authentication is the platform credential helper's job now, which is also what makes SSH
 		// remotes work without any configuration here.
-		if (Fetches.TryRun(repoPath, () =>
-		{
-			// A timer-driven fetch that fetched nothing is left out, so the once-a-minute sweep
-			// doesn't push the failures the user needs to read out of the log.
-			GitResult result = GitCli.RunIn(repoPath, "fetch", "origin");
-			if (LogPanel.ShouldLogFetch(result, userStarted))
-			{
-				QueueGitLog($"Fetching {repo.RemotePath}", result);
-			}
-		}, out _))
+		if (Fetches.TryRun(repoPath, () => LogPanel.FetchAndLog(repoPath, $"Fetching {repo.RemotePath}", userStarted, QueueGitLog), out _))
 		{
 			// Backdated by a random amount so repositories fetched together drift apart instead of
 			// going stale on the same frame again.
@@ -857,7 +848,7 @@ internal sealed class ProjectDirector
 	{
 		if (ImGui.BeginChild("Log", new Vector2(0, 0), ImGuiChildFlags.Borders, ImGuiWindowFlags.HorizontalScrollbar))
 		{
-			Log.Lines.ForEach(ImGui.TextUnformatted);
+			LogQueue.ForEach(ImGui.TextUnformatted);
 
 			// Follow new lines only from the bottom, so a user who scrolled up to read a failure
 			// isn't dragged back down on the next frame.

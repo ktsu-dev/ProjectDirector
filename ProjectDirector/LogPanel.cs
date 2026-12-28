@@ -2,6 +2,8 @@
 
 namespace ktsu.ProjectDirector;
 
+using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 
@@ -45,13 +47,37 @@ internal static class LogPanel
 	/// </returns>
 	internal static bool ShouldLogFetch(GitResult result, bool userStarted) =>
 		userStarted || !result.Succeeded || result.AllLines.Count > 0;
+
+	/// <summary>
+	/// Fetches <c>origin</c> in <paramref name="repoPath"/> and reports it through
+	/// <paramref name="log"/> unless <see cref="ShouldLogFetch"/> leaves it out.
+	/// </summary>
+	/// <param name="repoPath">The working tree to fetch into.</param>
+	/// <param name="description">The log line's description, such as <c>Fetching {remote}</c>.</param>
+	/// <param name="userStarted">
+	/// <see langword="true"/> for a fetch the user asked for, <see langword="false"/> for the timer.
+	/// </param>
+	/// <param name="log">Receives the description and git's result.</param>
+	/// <returns>What git reported, whether or not it was logged.</returns>
+	internal static GitResult FetchAndLog(string repoPath, string description, bool userStarted, Action<string, GitResult> log)
+	{
+		Ensure.NotNull(log);
+
+		GitResult result = GitCli.RunIn(repoPath, "fetch", "origin");
+		if (ShouldLogFetch(result, userStarted))
+		{
+			log(description, result);
+		}
+
+		return result;
+	}
 }
 
 /// <summary>
 /// A bounded, thread-safe log that drops its oldest lines once full.
 /// </summary>
 /// <param name="capacity">The most lines kept.</param>
-internal sealed class LogBuffer(int capacity)
+internal sealed class LogBuffer(int capacity) : IEnumerable<string>
 {
 	private readonly ConcurrentQueue<string> lines = new();
 
@@ -61,9 +87,13 @@ internal sealed class LogBuffer(int capacity)
 	internal int Count => lines.Count;
 
 	/// <summary>
-	/// Gets the lines held, oldest first.
+	/// Enumerates the lines held, oldest first.
 	/// </summary>
-	internal IEnumerable<string> Lines => lines;
+	/// <returns>A snapshot enumerator, safe while other threads add lines.</returns>
+	public IEnumerator<string> GetEnumerator() => lines.GetEnumerator();
+
+	/// <inheritdoc/>
+	IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
 	/// <summary>
 	/// Appends <paramref name="line"/>, dropping the oldest lines beyond the capacity.

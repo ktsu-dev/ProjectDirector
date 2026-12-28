@@ -2,6 +2,9 @@
 
 namespace ktsu.ProjectDirector.Test;
 
+using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -50,7 +53,7 @@ public sealed class LogPanelTests
 			log.Add(line);
 		}
 
-		Assert.AreEqual("c,d,e", string.Join(',', log.Lines));
+		Assert.AreEqual("c,d,e", string.Join(',', log));
 	}
 
 	/// <summary>
@@ -78,7 +81,7 @@ public sealed class LogPanelTests
 			}
 		}
 
-		Assert.AreEqual(failure, log.Lines.First());
+		Assert.AreEqual(failure, log.First());
 	}
 
 	/// <summary>
@@ -95,6 +98,119 @@ public sealed class LogPanelTests
 			log.Add($"[t] Fetching https://github.com/o/repo{fetch}");
 		}
 
-		Assert.AreEqual(failure, log.Lines.First());
+		Assert.AreEqual(failure, log.First());
+	}
+
+	[TestMethod]
+	public void FetchAndLog_LeavesOutATimerFetchThatFetchedNothing()
+	{
+		(string origin, string clone) = CreateCloneOfOrigin();
+		try
+		{
+			List<string> logged = [];
+			GitResult result = LogPanel.FetchAndLog(clone, "Fetching origin", userStarted: false, (description, _) => logged.Add(description));
+
+			Assert.IsTrue(result.Succeeded, result.FailureText);
+			Assert.IsEmpty(logged);
+		}
+		finally
+		{
+			TryDeleteDirectory(origin);
+			TryDeleteDirectory(clone);
+		}
+	}
+
+	[TestMethod]
+	public void FetchAndLog_RecordsATimerFetchThatBroughtNewCommits()
+	{
+		(string origin, string clone) = CreateCloneOfOrigin();
+		try
+		{
+			Commit(origin, "second.txt", "Second commit");
+			List<string> logged = [];
+			_ = LogPanel.FetchAndLog(clone, "Fetching origin", userStarted: false, (description, _) => logged.Add(description));
+
+			Assert.AreEqual("Fetching origin", logged.Single());
+		}
+		finally
+		{
+			TryDeleteDirectory(origin);
+			TryDeleteDirectory(clone);
+		}
+	}
+
+	[TestMethod]
+	public void FetchAndLog_RecordsAFetchTheUserStartedEvenWhenNothingChanged()
+	{
+		(string origin, string clone) = CreateCloneOfOrigin();
+		try
+		{
+			List<string> logged = [];
+			_ = LogPanel.FetchAndLog(clone, "Fetching origin", userStarted: true, (description, _) => logged.Add(description));
+
+			Assert.AreEqual("Fetching origin", logged.Single());
+		}
+		finally
+		{
+			TryDeleteDirectory(origin);
+			TryDeleteDirectory(clone);
+		}
+	}
+
+	[TestMethod]
+	public void FetchAndLog_RecordsATimerFetchThatFailed()
+	{
+		(string origin, string clone) = CreateCloneOfOrigin();
+		try
+		{
+			TryDeleteDirectory(origin);
+			List<GitResult> logged = [];
+			_ = LogPanel.FetchAndLog(clone, "Fetching origin", userStarted: false, (_, result) => logged.Add(result));
+
+			Assert.IsFalse(logged.Single().Succeeded);
+		}
+		finally
+		{
+			TryDeleteDirectory(clone);
+		}
+	}
+
+	private static (string Origin, string Clone) CreateCloneOfOrigin()
+	{
+		string origin = Path.Combine(Path.GetTempPath(), $"ktsu_pd_log_{Guid.NewGuid():N}");
+		string clone = origin + "_clone";
+		_ = Directory.CreateDirectory(origin);
+		Assert.IsTrue(GitCli.Run("init", origin).Succeeded, "git init failed.");
+		Assert.IsTrue(GitCli.RunIn(origin, "config", "user.name", "ProjectDirector").Succeeded);
+		Assert.IsTrue(GitCli.RunIn(origin, "config", "user.email", "ProjectDirector@ktsu.dev").Succeeded);
+		Commit(origin, "first.txt", "First commit");
+
+		GitResult cloned = GitCli.Run("clone", origin, clone);
+		Assert.IsTrue(cloned.Succeeded, $"git clone failed: {cloned.FailureText}");
+		return (origin, clone);
+	}
+
+	private static void Commit(string root, string fileName, string message)
+	{
+		File.WriteAllText(Path.Join(root, fileName), message + "\n");
+		Assert.IsTrue(GitCli.RunIn(root, "add", "--all").Succeeded, "git add failed.");
+		GitResult committed = GitCli.RunIn(root, "commit", "-m", message);
+		Assert.IsTrue(committed.Succeeded, $"git commit failed: {committed.FailureText}");
+	}
+
+	private static void TryDeleteDirectory(string path)
+	{
+		if (!Directory.Exists(path))
+		{
+			return;
+		}
+
+		// git marks its object files read-only, which Directory.Delete refuses on Windows.
+		foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+		{
+			File.SetAttributes(file, FileAttributes.Normal);
+		}
+
+		Directory.Delete(path, recursive: true);
 	}
 }
