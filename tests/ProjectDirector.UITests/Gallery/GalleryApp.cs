@@ -23,15 +23,19 @@ internal sealed class GalleryApp : IDisposable
 {
 	private readonly CredentialCache credentials;
 
-	private GalleryApp(ImGuiAppHarness harness, ProjectDirectorOptions options, CredentialCache credentials)
+	private GalleryApp(ImGuiAppHarness harness, ProjectDirector director, ProjectDirectorOptions options, CredentialCache credentials)
 	{
 		Harness = harness;
+		Director = director;
 		Options = options;
 		this.credentials = credentials;
 	}
 
 	/// <summary>Gets the harness driving the application.</summary>
 	internal ImGuiAppHarness Harness { get; }
+
+	/// <summary>Gets the application itself.</summary>
+	internal ProjectDirector Director { get; }
 
 	/// <summary>Gets the settings the application is running on.</summary>
 	internal ProjectDirectorOptions Options { get; }
@@ -61,7 +65,7 @@ internal sealed class GalleryApp : IDisposable
 				Height = display.Height,
 			});
 
-			return new(harness, options, credentials);
+			return new(harness, director, options, credentials);
 		}
 		catch
 		{

@@ -16,6 +16,7 @@
     <PackageReference Include="ktsu.CredentialCache" />
     <PackageReference Include="ktsu.Extensions" />
     <PackageReference Include="ktsu.ImGui.App" />
+    <PackageReference Include="ktsu.ImGuiCredentialPopups" />
     <PackageReference Include="ktsu.ImGui.Popups" />
     <PackageReference Include="ktsu.ImGui.Probes" />
     <PackageReference Include="ktsu.ImGui.Styler" />
