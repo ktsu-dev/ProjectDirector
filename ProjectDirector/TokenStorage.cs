@@ -223,11 +223,17 @@ internal static class TokenStorage
 	/// Recognises a machine with no usable secret store: the factory refusing the platform, the
 	/// native library failing to resolve, or the store itself reporting a failure.
 	/// </summary>
+	/// <remarks>
+	/// A store that loads its native library from a static constructor fails with that library's
+	/// exception wrapped in a <see cref="TypeInitializationException"/>, which the runtime rethrows on
+	/// every later access. The wrapper is unwrapped so it counts only when what it wraps does.
+	/// </remarks>
 	private static bool IsUnavailable(Exception exception) =>
 		exception is PlatformNotSupportedException
 			or DllNotFoundException
 			or EntryPointNotFoundException
-			or CredentialStoreException;
+			or CredentialStoreException
+		|| (exception is TypeInitializationException { InnerException: { } inner } && IsUnavailable(inner));
 
 	/// <summary>
 	/// Records the unavailable store once per process. Tokens are read on paths that run per owner

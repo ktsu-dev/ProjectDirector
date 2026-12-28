@@ -27,12 +27,18 @@ internal static class RepoBrowsing
 	/// <remarks>
 	/// The file system's own order is whatever that file system keeps: alphabetical on NTFS, by hash
 	/// on ext4. Sorting makes the browsers read the same on every machine.
+	/// <para>
+	/// <c>.git</c> is left out wherever it appears, as the dev directory scan leaves it out. Every
+	/// listed row offers Propagate, Give/Take and X, and on <c>.git</c> those copy another
+	/// repository's object store over this one or delete its history.
+	/// </para>
 	/// </remarks>
 	internal static Collection<RelativePath> List(string repoRoot, string browsePath)
 	{
 		try
 		{
 			return [.. Directory.EnumerateFileSystemEntries(Path.Join(repoRoot, browsePath))
+				.Where(entry => !IsGitStorage(entry))
 				.Order(StringComparer.OrdinalIgnoreCase)
 				.Select(entry => RelativePath.Create<RelativePath>(Path.GetRelativePath(repoRoot, entry)))];
 		}
@@ -62,6 +68,16 @@ internal static class RepoBrowsing
 		[.. baseEntries.Union(compareEntries).OrderBy(entry => entry.WeakString, StringComparer.OrdinalIgnoreCase)];
 
 	/// <summary>
+	/// Gets whether a path is git's own storage: a <c>.git</c> folder, or the <c>.git</c> file a
+	/// worktree or submodule uses to name the repository that holds its history.
+	/// </summary>
+	/// <param name="path">The path to test.</param>
+	/// <returns><see langword="true"/> when its name is <c>.git</c>.</returns>
+	/// <remarks>Matched without regard to case, as the dev directory scan matches it.</remarks>
+	internal static bool IsGitStorage(string path) =>
+		string.Equals(Path.GetFileName(path), ".git", StringComparison.OrdinalIgnoreCase);
+
+	/// <summary>
 	/// Gets whether an entry is a folder in any of the given repositories.
 	/// </summary>
 	/// <param name="entry">An entry from <see cref="List"/>.</param>
@@ -77,7 +93,11 @@ internal static class RepoBrowsing
 	/// <param name="fromRoot">The repository that has it.</param>
 	/// <param name="toRoot">The repository that does not.</param>
 	/// <returns>Why the copy failed, or null when it succeeded.</returns>
-	/// <remarks>A folder is created empty, as the browser always has, rather than copied with its contents.</remarks>
+	/// <remarks>
+	/// A folder is copied with everything under it, because git does not track an empty folder: creating
+	/// only the folder left nothing to commit and nothing in the log. A file already at the destination
+	/// is never overwritten; the copy stops there and says why, keeping what it copied so far.
+	/// </remarks>
 	internal static string? Copy(RelativePath entry, string fromRoot, string toRoot)
 	{
 		string source = Path.Join(fromRoot, entry);
@@ -87,7 +107,7 @@ internal static class RepoBrowsing
 		{
 			if (Directory.Exists(source))
 			{
-				_ = Directory.CreateDirectory(destination);
+				CopyFolder(new DirectoryInfo(source), destination);
 			}
 			else
 			{
@@ -100,6 +120,47 @@ internal static class RepoBrowsing
 		catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
 		{
 			return failure.Message;
+		}
+	}
+
+	/// <summary>
+	/// Copies a folder and everything under it, leaving out git's own storage.
+	/// </summary>
+	/// <param name="source">The folder to copy.</param>
+	/// <param name="destination">Where it goes.</param>
+	/// <remarks>
+	/// <c>.git</c>, folder or file, is skipped at every depth: a nested repository's object store or a
+	/// submodule's pointer to one belongs to the repository it came from. A link is recreated as a
+	/// link, as git stores it, rather than followed, so a link back to an ancestor cannot make the copy
+	/// recurse without end.
+	/// </remarks>
+	private static void CopyFolder(DirectoryInfo source, string destination)
+	{
+		_ = Directory.CreateDirectory(destination);
+
+		foreach (FileSystemInfo child in source.EnumerateFileSystemInfos())
+		{
+			if (string.Equals(child.Name, ".git", StringComparison.OrdinalIgnoreCase))
+			{
+				continue;
+			}
+
+			string target = Path.Join(destination, child.Name);
+
+			if (child.LinkTarget is { } linkTarget)
+			{
+				_ = child is DirectoryInfo
+					? Directory.CreateSymbolicLink(target, linkTarget)
+					: File.CreateSymbolicLink(target, linkTarget);
+			}
+			else if (child is DirectoryInfo folder)
+			{
+				CopyFolder(folder, target);
+			}
+			else
+			{
+				File.Copy(child.FullName, target);
+			}
 		}
 	}
 
