@@ -177,7 +177,7 @@ public sealed class LogPanelTests
 
 	private static (string Origin, string Clone) CreateCloneOfOrigin()
 	{
-		string origin = Path.Combine(Path.GetTempPath(), $"ktsu_pd_log_{Guid.NewGuid():N}");
+		string origin = Path.Join(Path.GetTempPath(), $"ktsu_pd_log_{Guid.NewGuid():N}");
 		string clone = origin + "_clone";
 		_ = Directory.CreateDirectory(origin);
 		Assert.IsTrue(GitCli.Run("init", origin).Succeeded, "git init failed.");
