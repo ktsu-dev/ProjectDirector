@@ -141,6 +141,27 @@ public sealed class DiffTakeTests
 		}
 	}
 
+	/// <summary>
+	/// The comparison reads a tracked file whose folder was deleted locally as empty, so the diff offers
+	/// to take every line into it. Taking one recreates the folder rather than failing.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockIntoATrackedFileWhoseFolderIsGoneCreatesTheFolder()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string file = Path.Join(root, "docs", "guides", "guide.md");
+
+			Assert.AreEqual(string.Empty, DiffTake.Take(file, ["# Guide", string.Empty], DateTimeOffset.Now));
+			Assert.AreEqual($"# Guide{Environment.NewLine}", File.ReadAllText(file));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
 	[TestMethod]
 	public void ASuccessfulTakeLogsNothing()
 	{

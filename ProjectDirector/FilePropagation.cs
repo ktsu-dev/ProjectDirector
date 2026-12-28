@@ -73,6 +73,45 @@ internal sealed record FilePropagationReport(string Source, bool SourceExists, C
 internal static class FilePropagation
 {
 	/// <summary>
+	/// The failure reported for a repository that has no clone to copy into.
+	/// </summary>
+	internal const string NotCloned = "the repository is not cloned; clone it first";
+
+	/// <summary>
+	/// Picks the siblings the propagate popup may offer: the ones that are cloned.
+	/// </summary>
+	/// <param name="siblings">The repositories compared against the base, cloned or not.</param>
+	/// <param name="repos">The repositories, by name, as the options carry them.</param>
+	/// <returns>The siblings whose local path is a git working tree, in the order given.</returns>
+	/// <remarks>
+	/// The base repository is diffed against every known sibling, so an uncloned one is among them.
+	/// Copying into it would create its folder from nothing: the copy reports success, the folder is
+	/// not a repository, and a later Clone is refused because the path is no longer empty (#453).
+	/// </remarks>
+	internal static Collection<FullyQualifiedGitHubRepoName> OfferedSiblings(
+		IEnumerable<FullyQualifiedGitHubRepoName> siblings,
+		IReadOnlyDictionary<FullyQualifiedGitHubRepoName, GitRepository> repos)
+	{
+		Ensure.NotNull(siblings);
+		Ensure.NotNull(repos);
+
+		return [.. siblings.Where(name => IsCloned(name, repos))];
+	}
+
+	/// <summary>
+	/// Determines whether a repository is cloned, which is what makes it somewhere a file can go.
+	/// </summary>
+	/// <param name="name">The repository to look up.</param>
+	/// <param name="repos">The repositories, by name, as the options carry them.</param>
+	/// <returns><see langword="true"/> when the repository is known and its local path is a git working tree.</returns>
+	internal static bool IsCloned(FullyQualifiedGitHubRepoName name, IReadOnlyDictionary<FullyQualifiedGitHubRepoName, GitRepository> repos)
+	{
+		Ensure.NotNull(repos);
+
+		return repos.TryGetValue(name, out GitRepository? repo) && GitCli.IsRepository(repo.LocalPath);
+	}
+
+	/// <summary>
 	/// Works out where the propagated file goes in each repository the user checked.
 	/// </summary>
 	/// <param name="selection">Every repository offered, and whether the user checked it.</param>
@@ -121,13 +160,20 @@ internal static class FilePropagation
 	/// </summary>
 	/// <param name="source">The file to copy.</param>
 	/// <param name="destinations">The repository each copy is for, and the full path to copy it to.</param>
+	/// <param name="isCloned">
+	/// Whether a repository is cloned. A repository it rejects is reported as not cloned and nothing is
+	/// written under its path, so its folder is not created from nothing (#453). Null checks nothing.
+	/// </param>
 	/// <returns>A report naming what happened to every requested repository.</returns>
 	/// <remarks>
 	/// A missing source is checked once, before anything is copied. It is a different failure from a
 	/// locked destination -- one the user can only have caused by asking for the wrong file -- and
 	/// reporting it as one failure per repository would bury that.
 	/// </remarks>
-	internal static FilePropagationReport Propagate(string source, IEnumerable<KeyValuePair<FullyQualifiedGitHubRepoName, string>> destinations)
+	internal static FilePropagationReport Propagate(
+		string source,
+		IEnumerable<KeyValuePair<FullyQualifiedGitHubRepoName, string>> destinations,
+		Func<FullyQualifiedGitHubRepoName, bool>? isCloned = null)
 	{
 		Ensure.NotNull(destinations);
 
@@ -140,7 +186,9 @@ internal static class FilePropagation
 
 		foreach ((FullyQualifiedGitHubRepoName repo, string destination) in destinations)
 		{
-			results.Add(Copy(source, repo, destination));
+			results.Add(isCloned is not null && !isCloned(repo)
+				? new(repo, destination, NotCloned)
+				: Copy(source, repo, destination));
 		}
 
 		return new(source, SourceExists: true, results);

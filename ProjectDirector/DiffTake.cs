@@ -81,7 +81,8 @@ internal static class DiffTake
 	/// <param name="lines">The file's new lines, without terminators.</param>
 	/// <returns>Why the file was not written, or null when it was.</returns>
 	/// <remarks>
-	/// A file that does not exist yet, or has no line break to copy, gets
+	/// A file that does not exist yet is created, along with any folder missing above it. One that does
+	/// not exist yet, or has no line break to copy, gets
 	/// <see cref="Environment.NewLine"/> and UTF-8 without a BOM, which is what was written before.
 	/// A path that is a symbolic link is refused rather than written through, because writing through
 	/// it changes the link's target: <c>AGENTS.md -&gt; CLAUDE.md</c> would overwrite <c>CLAUDE.md</c>.
@@ -115,6 +116,12 @@ internal static class DiffTake
 				using StreamReader reader = new(path, encoding, detectEncodingFromByteOrderMarks: true);
 				existing = reader.ReadToEnd();
 				encoding = reader.CurrentEncoding;
+			}
+			else
+			{
+				// The comparison reads a tracked file whose folder was deleted locally as empty, so
+				// taking a block into it is an ordinary take, not a failure.
+				_ = Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 			}
 
 			File.WriteAllText(path, JoinKeepingLineEndings([.. lines], existing), encoding);
