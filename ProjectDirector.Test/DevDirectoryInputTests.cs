@@ -2,7 +2,9 @@
 
 namespace ktsu.ProjectDirector.Test;
 
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 using ktsu.Semantics.Paths;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -69,6 +71,50 @@ public sealed class DevDirectoryInputTests
 
 	[TestMethod]
 	public void AnUnmatchedQuote_IsRefusedRatherThanThrowing() => _ = Refused($"\"{Dev}");
+
+	/// <summary>
+	/// A path can be fully qualified and still be one the path type refuses. That refusal used to be
+	/// the throw that escaped the render loop.
+	/// </summary>
+	[TestMethod]
+	public void AFullPathThePathTypeRefuses_IsRefusedRatherThanThrowing() =>
+		StringAssert.Contains(Refused(Dev + "\0x"), "can't be used as the dev directory");
+
+	[TestMethod]
+	public void Apply_AUsablePath_SetsItAndLogsNothing()
+	{
+		List<AbsoluteDirectoryPath> set = [];
+		List<string> log = [];
+
+		DevDirectoryInput.Apply($"\"{Dev}\"", Home, set.Add, log.Add);
+
+		Assert.AreEqual(Dev, set.Single().WeakString);
+		Assert.IsEmpty(log);
+	}
+
+	[TestMethod]
+	public void Apply_ARefusedPath_LogsWhyAndSetsNothing()
+	{
+		List<AbsoluteDirectoryPath> set = [];
+		List<string> log = [];
+
+		DevDirectoryInput.Apply("dev", Home, set.Add, log.Add);
+
+		Assert.IsEmpty(set);
+		StringAssert.Contains(log.Single(), "not a full path");
+	}
+
+	[TestMethod]
+	public void Apply_EmptyText_SetsNothingAndLogsNothing()
+	{
+		List<AbsoluteDirectoryPath> set = [];
+		List<string> log = [];
+
+		DevDirectoryInput.Apply("  ", Home, set.Add, log.Add);
+
+		Assert.IsEmpty(set);
+		Assert.IsEmpty(log);
+	}
 
 	[TestMethod]
 	public void EmptyText_ChangesNothingAndSaysNothing()

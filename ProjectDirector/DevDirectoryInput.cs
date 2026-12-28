@@ -61,6 +61,29 @@ internal static class DevDirectoryInput
 		}
 	}
 
+	/// <summary>
+	/// Applies the popup's text: sets the dev directory it names, or reports why it can't.
+	/// </summary>
+	/// <param name="input">What was typed or pasted.</param>
+	/// <param name="homeDirectory">The directory a leading <c>~</c> stands for.</param>
+	/// <param name="set">Called with the new dev directory when the text names one.</param>
+	/// <param name="log">Called with the reason when the text is refused.</param>
+	/// <remarks>Empty text calls neither, so the dev directory stays as it was without a log line.</remarks>
+	internal static void Apply(string? input, string homeDirectory, Action<AbsoluteDirectoryPath> set, Action<string> log)
+	{
+		Ensure.NotNull(set);
+		Ensure.NotNull(log);
+
+		if (TryRead(input, homeDirectory, out AbsoluteDirectoryPath? directory, out string? refusal))
+		{
+			set(directory!);
+		}
+		else if (refusal is not null)
+		{
+			log(refusal);
+		}
+	}
+
 	private static string Unquote(string text) =>
 		text.Length >= 2 && (text[0] == '"' || text[0] == '\'') && text[^1] == text[0]
 			? text[1..^1]
