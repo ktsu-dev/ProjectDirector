@@ -175,6 +175,73 @@ public sealed class RepoBrowsingTests
 	}
 
 	[TestMethod]
+	public void Copy_AFolderWithContents_CopiesEveryFileAndSubfolder()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "docs", "guides", "empty"));
+		File.WriteAllText(Path.Join(_repoA, "docs", "index.md"), "# Index\n");
+		File.WriteAllText(Path.Join(_repoA, "docs", "guides", "start.md"), "# Start\n");
+
+		string? failure = RepoBrowsing.Copy(Entry("docs"), _repoA, _repoB);
+
+		Assert.IsNull(failure);
+		Assert.AreEqual("# Index\n", File.ReadAllText(Path.Join(_repoB, "docs", "index.md")));
+		Assert.AreEqual("# Start\n", File.ReadAllText(Path.Join(_repoB, "docs", "guides", "start.md")));
+		Assert.IsTrue(Directory.Exists(Path.Join(_repoB, "docs", "guides", "empty")));
+	}
+
+	[TestMethod]
+	public void Copy_AFolderHoldingGitStorage_LeavesItBehind()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "vendor", "lib", ".git"));
+		File.WriteAllText(Path.Join(_repoA, "vendor", "lib", ".git", "HEAD"), "ref: refs/heads/main\n");
+		File.WriteAllText(Path.Join(_repoA, "vendor", "sub.git.md"), "kept\n");
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "vendor", "module"));
+		File.WriteAllText(Path.Join(_repoA, "vendor", "module", ".git"), "gitdir: ../../.git/modules/module\n");
+		File.WriteAllText(Path.Join(_repoA, "vendor", "module", "code.cs"), "class C { }\n");
+
+		string? failure = RepoBrowsing.Copy(Entry("vendor"), _repoA, _repoB);
+
+		Assert.IsNull(failure);
+		Assert.IsFalse(Directory.Exists(Path.Join(_repoB, "vendor", "lib", ".git")));
+		Assert.IsFalse(File.Exists(Path.Join(_repoB, "vendor", "module", ".git")));
+		Assert.IsTrue(File.Exists(Path.Join(_repoB, "vendor", "module", "code.cs")));
+		Assert.IsTrue(File.Exists(Path.Join(_repoB, "vendor", "sub.git.md")));
+	}
+
+	[TestMethod]
+	public void Copy_AFolderWithALinkToItsParent_CopiesTheLinkRatherThanFollowingIt()
+	{
+		if (OperatingSystem.IsWindows())
+		{
+			Assert.Inconclusive("Creating a symbolic link needs Developer Mode or elevation on Windows.");
+		}
+
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "loop"));
+		File.WriteAllText(Path.Join(_repoA, "loop", "a.txt"), "a\n");
+		_ = Directory.CreateSymbolicLink(Path.Join(_repoA, "loop", "back"), "..");
+
+		string? failure = RepoBrowsing.Copy(Entry("loop"), _repoA, _repoB);
+
+		Assert.IsNull(failure);
+		Assert.IsTrue(File.Exists(Path.Join(_repoB, "loop", "a.txt")));
+		Assert.AreEqual("..", new DirectoryInfo(Path.Join(_repoB, "loop", "back")).LinkTarget);
+	}
+
+	[TestMethod]
+	public void Copy_AFolderOverAFileThatIsAlreadyThere_ReportsTheFailureAndKeepsTheFile()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "docs"));
+		File.WriteAllText(Path.Join(_repoA, "docs", "index.md"), "theirs\n");
+		_ = Directory.CreateDirectory(Path.Join(_repoB, "docs"));
+		File.WriteAllText(Path.Join(_repoB, "docs", "index.md"), "ours\n");
+
+		string? failure = RepoBrowsing.Copy(Entry("docs"), _repoA, _repoB);
+
+		Assert.IsNotNull(failure);
+		Assert.AreEqual("ours\n", File.ReadAllText(Path.Join(_repoB, "docs", "index.md")));
+	}
+
+	[TestMethod]
 	public void Copy_ASourceThatIsGone_ReportsTheFailureRatherThanThrowing()
 	{
 		string? failure = RepoBrowsing.Copy(Entry(Path.Join("src", "missing.cs")), _repoA, _repoB);
