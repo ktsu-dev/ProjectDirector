@@ -407,6 +407,99 @@ public sealed class CommitTests
 	}
 
 	/// <summary>
+	/// Leaves <paramref name="root"/> stopped on a merge conflict in <c>tracked.txt</c>, the state a
+	/// <c>git merge</c> or <c>git pull</c> run outside the app can leave a clone in.
+	/// </summary>
+	private static void StopOnAMergeConflict(string root)
+	{
+		string main = GitCli.RunIn(root, "rev-parse", "--abbrev-ref", "HEAD").OutputText;
+		Assert.IsTrue(GitCli.RunIn(root, "checkout", "-b", "feat").Succeeded);
+		File.WriteAllText(Path.Join(root, "tracked.txt"), "feat\n");
+		Assert.IsTrue(GitCli.RunIn(root, "commit", "-am", "feat").Succeeded);
+		Assert.IsTrue(GitCli.RunIn(root, "checkout", main).Succeeded);
+		File.WriteAllText(Path.Join(root, "tracked.txt"), "main\n");
+		Assert.IsTrue(GitCli.RunIn(root, "commit", "-am", "main").Succeeded);
+		Assert.IsFalse(GitCli.RunIn(root, "merge", "feat").Succeeded, "The merge was expected to conflict.");
+	}
+
+	/// <summary>
+	/// <c>git add</c> marks a conflicted path resolved whatever it holds, so staging everything
+	/// mid-merge would commit the conflict markers and conclude the merge. Nothing may be staged or
+	/// committed, and the refusal has to name the path.
+	/// </summary>
+	[TestMethod]
+	public void CommittingWithUnresolvedConflictsRefusesAndCommitsNothing()
+	{
+		// Arrange
+		string root = CreateCommittedRepository();
+
+		try
+		{
+			StopOnAMergeConflict(root);
+			string before = GitCli.RunIn(root, "rev-parse", "HEAD").OutputText;
+
+			// Act
+			GitCommitOutcome outcome = GitCli.StageAllAndCommit(root, "my message");
+
+			// Assert
+			Assert.IsFalse(outcome.Staged.Succeeded, "Staging went ahead with unresolved conflicts.");
+			Assert.IsNull(outcome.Committed, "The commit was attempted with unresolved conflicts.");
+			Assert.Contains("tracked.txt", outcome.Staged.FailureText);
+			Assert.AreEqual(before, GitCli.RunIn(root, "rev-parse", "HEAD").OutputText, "HEAD moved.");
+			Assert.DoesNotContain("<<<<<<<", GitCli.RunIn(root, "show", "HEAD:tracked.txt").Output);
+
+			Collection<string> unmerged = GitCli.ListUnmergedPaths(root);
+			Assert.HasCount(1, unmerged);
+			Assert.AreEqual("tracked.txt", unmerged[0], "The conflict was marked resolved.");
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// An ordinary dirty tree has no unmerged paths, so it commits as before.
+	/// </summary>
+	[TestMethod]
+	public void ADirtyTreeWithoutConflictsHasNoUnmergedPaths()
+	{
+		// Arrange
+		string root = CreateCommittedRepository();
+
+		try
+		{
+			File.WriteAllText(Path.Join(root, "tracked.txt"), "modified\n");
+			File.WriteAllText(Path.Join(root, "untracked.txt"), "new\n");
+
+			// Act
+			Collection<string> unmerged = GitCli.ListUnmergedPaths(root);
+
+			// Assert
+			Assert.IsEmpty(unmerged);
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// The refusal names how many paths are conflicted and lists them, capped like the commit prompt.
+	/// </summary>
+	[TestMethod]
+	public void DescribingUnmergedPathsNamesEachOne()
+	{
+		Collection<string> unmerged = ["a.txt", "dir/b.txt"];
+
+		string description = GitCli.DescribeUnmergedPaths(unmerged);
+
+		Assert.AreEqual(
+			"Not committing: 2 files have unresolved merge conflicts. Resolve them in git, then commit:\n    a.txt\n    dir/b.txt",
+			description);
+	}
+
+	/// <summary>
 	/// When staging fails there is no commit result at all, because the commit was never attempted.
 	/// That distinction is what stops a partial index being recorded as if it were the whole change.
 	/// </summary>

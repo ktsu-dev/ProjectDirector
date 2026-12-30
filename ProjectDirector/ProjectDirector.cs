@@ -765,6 +765,18 @@ internal sealed class ProjectDirector
 	/// </remarks>
 	private void CommitRepoAfterConfirmation(GitRepository repo)
 	{
+		Collection<string> unmerged = GitCli.ListUnmergedPaths(repo.LocalPath);
+		if (unmerged.Count > 0)
+		{
+			QueueLog($"[{DateTimeOffset.Now}] {repo.LocalPath} has unresolved merge conflicts");
+			foreach (string line in GitCli.DescribeUnmergedPaths(unmerged).Split('\n'))
+			{
+				QueueLog(line);
+			}
+
+			return;
+		}
+
 		Collection<string> changes = GitCli.ListPendingChanges(repo.LocalPath);
 		if (changes.Count == 0)
 		{
@@ -887,7 +899,7 @@ internal sealed class ProjectDirector
 				credential => QueueLogIfAny(ApplyOwnerToken(owner, credential is global::ktsu.CredentialCache.CredentialWithToken withToken ? withToken.Token.ToString() : string.Empty)));
 		}
 
-		Clones.RefreshIfRequested(RefreshPage);
+		Clones.RefreshIfRequested(RefreshAfterClones);
 
 		_ = PopupSetDevDirectory.ShowIfOpen();
 		_ = PopupAddNewGitHubOwner.ShowIfOpen();
@@ -1014,6 +1026,61 @@ internal sealed class ProjectDirector
 	/// <returns>The clone, which touches no UI state.</returns>
 	internal static Action MakeClone(GitRemotePath remotePath, FullyQualifiedLocalRepoPath localPath, Action<string, GitResult> log) =>
 		() => log($"Cloning {remotePath}", GitCli.Run("clone", remotePath.ToString(), localPath.ToString()));
+
+	/// <summary>
+	/// Records the clones that finished and refreshes the page only as far as they affect it.
+	/// </summary>
+	/// <param name="completed">The folders whose clones finished.</param>
+	/// <remarks>
+	/// Cloning takes a while, so another repository is often selected by the time a clone finishes.
+	/// Refreshing only the selected repository left the cloned one out of
+	/// <see cref="ProjectDirectorOptions.ClonedRepos"/>, so Fetch All, Pull All and the background fetch
+	/// skipped it. The selected page is refreshed in full only when its own clone finished. Otherwise
+	/// its comparison runs again, because every repository is its sibling and the new clone has files
+	/// to compare, but its browse path and compare file are left where they are.
+	/// </remarks>
+	private void RefreshAfterClones(IReadOnlyList<FullyQualifiedLocalRepoPath> completed)
+	{
+		if (RecordCompletedClones(Options, completed))
+		{
+			QueueSaveOptions();
+		}
+
+		if (!Options.Repos.TryGetValue(Options.BaseRepo, out GitRepository? selected))
+		{
+			return;
+		}
+
+		if (completed.Contains(selected.LocalPath))
+		{
+			RefreshPage();
+		}
+		else
+		{
+			UpdateSimilarRepos(selected);
+		}
+	}
+
+	/// <summary>
+	/// Records, from disk, the clone status of the repositories in the folders whose clones finished.
+	/// </summary>
+	/// <param name="options">The options whose repositories and clones are updated.</param>
+	/// <param name="completed">The folders whose clones finished, successfully or not.</param>
+	/// <returns><see langword="true"/> if any repository's clone status changed.</returns>
+	internal static bool RecordCompletedClones(ProjectDirectorOptions options, IEnumerable<FullyQualifiedLocalRepoPath> completed)
+	{
+		Ensure.NotNull(options);
+		Ensure.NotNull(completed);
+
+		HashSet<FullyQualifiedLocalRepoPath> folders = [.. completed];
+		bool changed = false;
+		foreach (GitRepository repo in options.Repos.Values.Where(repo => folders.Contains(repo.LocalPath)).ToArray())
+		{
+			changed |= UpdateClonedStatus(options, repo);
+		}
+
+		return changed;
+	}
 
 	private void RefreshPage()
 	{
@@ -1250,6 +1317,9 @@ internal sealed class ProjectDirector
 	/// The client's credentials are assigned for every owner, including one with no token of its own
 	/// and one that was only just added, or the previous owner's identity carries into this one. An
 	/// owner GitHub refuses is logged and left as it was, so a scan carries on with the next owner.
+	/// The owner's clone status is refreshed here rather than by the caller, so every path that adds
+	/// repositories, Add New GitHub Owner included, records the ones already cloned under the dev directory. Without
+	/// it they showed as not cloned and Fetch All, Pull All and the background fetch skipped them.
 	/// </remarks>
 	internal static bool SyncOwner(GitHubClient client, ProjectDirectorOptions options, GitHubOwnerName owner, GitHubToken ownerToken, Action<string> log)
 	{
@@ -1267,6 +1337,11 @@ internal sealed class ProjectDirector
 
 		options.GitHubOwnerInfo[owner] = fetched.Owner!;
 		MergeRemoteRepos(options.Repos, options.DevDirectory, owner, fetched.Repos);
+		foreach (GitRepository repo in options.Repos.Values.Where(repo => repo is GitHubRepository gitHubRepo && gitHubRepo.OwnerName == owner).ToArray())
+		{
+			_ = UpdateClonedStatus(options, repo);
+		}
+
 		return true;
 	}
 
@@ -1341,7 +1416,11 @@ internal sealed class ProjectDirector
 				repos[repoName] = repo;
 				if (repo is GitHubRepository gitHubRepo)
 				{
-					gitHubRepo.OwnerName = owner;
+					// The key above is GitHub's own spelling of the owner, so the owner name is too. GitHub
+					// logins are case-insensitive, so the owner as typed (or as a clone's remote spells it)
+					// can differ in case, and every name rebuilt from it would then miss the key (#451).
+					string? login = remoteRepo.Owner?.Login;
+					gitHubRepo.OwnerName = string.IsNullOrEmpty(login) ? owner : GitHubOwnerName.Create<GitHubOwnerName>(login);
 					gitHubRepo.RepoName = GitHubRepoName.Create<GitHubRepoName>(remoteRepo.Name);
 				}
 				else
@@ -1354,18 +1433,29 @@ internal sealed class ProjectDirector
 
 	private void UpdateClonedStatus()
 	{
-		bool changed = false;
-		foreach ((FullyQualifiedGitHubRepoName _, GitRepository repo) in Options.Repos)
-		{
-			changed |= UpdateClonedStatus(repo);
-		}
-
-		changed |= PruneStaleClonedRepos(Options.ClonedRepos, Options.Repos);
-
-		if (changed)
+		if (UpdateClonedStatus(Options))
 		{
 			QueueSaveOptions();
 		}
+	}
+
+	/// <summary>
+	/// Records, from disk, which of the known repositories are cloned.
+	/// </summary>
+	/// <param name="options">The options whose repositories are checked and whose clones are updated.</param>
+	/// <returns><see langword="true"/> if any repository's clone status changed.</returns>
+	internal static bool UpdateClonedStatus(ProjectDirectorOptions options)
+	{
+		Ensure.NotNull(options);
+
+		bool changed = false;
+		foreach ((FullyQualifiedGitHubRepoName _, GitRepository repo) in options.Repos)
+		{
+			changed |= UpdateClonedStatus(options, repo);
+		}
+
+		changed |= PruneStaleClonedRepos(options.ClonedRepos, options.Repos);
+		return changed;
 	}
 
 	/// <summary>
@@ -1428,18 +1518,20 @@ internal sealed class ProjectDirector
 		return stale.Count > 0;
 	}
 
+	private bool UpdateClonedStatus(GitRepository repo) => UpdateClonedStatus(Options, repo);
+
 	[System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0045:Convert to conditional expression", Justification = "<Pending>")]
-	private bool UpdateClonedStatus(GitRepository repo)
+	private static bool UpdateClonedStatus(ProjectDirectorOptions options, GitRepository repo)
 	{
 		FullyQualifiedLocalRepoPath repoPath = repo.LocalPath;
-		bool wasCloned = Options.ClonedRepos.ContainsKey(repoPath);
+		bool wasCloned = options.ClonedRepos.ContainsKey(repoPath);
 		bool isCloned = GitCli.IsRepository(repoPath);
 
 		if (isCloned)
 		{
 			if (repo is GitHubRepository gitHubRepo)
 			{
-				Options.ClonedRepos[repoPath] = GetFullyQualifiedRepoName(gitHubRepo.OwnerName, gitHubRepo.RepoName);
+				options.ClonedRepos[repoPath] = GetFullyQualifiedRepoName(gitHubRepo.OwnerName, gitHubRepo.RepoName);
 			}
 			else
 			{
@@ -1448,7 +1540,7 @@ internal sealed class ProjectDirector
 		}
 		else
 		{
-			_ = Options.ClonedRepos.Remove(repoPath);
+			_ = options.ClonedRepos.Remove(repoPath);
 		}
 
 		return wasCloned != isCloned;
@@ -2341,7 +2433,7 @@ internal sealed class ProjectDirector
 
 	private void ShowCompareBrowser()
 	{
-		IEnumerable<RelativePath> allFilesystemEntries = BrowserContentsBase.Union(BrowserContentsCompare);
+		Collection<RelativePath> allFilesystemEntries = RepoBrowsing.Merge(BrowserContentsBase, BrowserContentsCompare);
 		string baseRoot = Options.Repos[Options.BaseRepo].LocalPath;
 		string compareRoot = Options.Repos[Options.CompareRepo].LocalPath;
 		Collection<RelativePath> directories = ListBrowserDirectories(allFilesystemEntries, baseRoot, compareRoot);

@@ -170,6 +170,44 @@ public sealed class OwnerFetchTests
 		Assert.AreEqual(Path.GetFullPath(Path.Join(dev, "ktsu-dev", "Alpha")), (string)alpha.LocalPath);
 	}
 
+	/// <summary>
+	/// GitHub logins are case-insensitive, so an owner typed as <c>KTSU-DEV</c> lists the same
+	/// repositories as <c>ktsu-dev</c>. The repositories are keyed by the canonical names GitHub
+	/// returns, and every name rebuilt from a repository's owner and name has to land on one of those
+	/// keys: otherwise the clone is never fetched, Clone is offered for it, and clicking a sibling
+	/// throws on the render thread (#451).
+	/// </summary>
+	[TestMethod]
+	public void AnOwnerTypedInOtherCaseIsRecordedUnderGitHubsSpelling()
+	{
+		using FakeGitHub fake = new(path => path switch
+		{
+			_ when path.EndsWith("/users/KTSU-DEV", StringComparison.Ordinal) => (200, """{"login":"ktsu-dev","id":1,"type":"User"}"""),
+			_ when path.EndsWith("/users/KTSU-DEV/repos", StringComparison.Ordinal) => (200, $"[{RepoJson("ktsu-dev", "Foo")},{RepoJson("ktsu-dev", "Bar")}]"),
+			_ => (404, """{"message":"not routed"}"""),
+		});
+
+		ProjectDirector.OwnerFetchResult result = ProjectDirector.FetchOwner(ClientFor(fake.BaseAddress), Owner("KTSU-DEV"));
+		Assert.IsNull(result.Failure, result.Failure);
+
+		string dev = Path.Join(Path.GetTempPath(), $"ktsu_pd_{Guid.NewGuid():N}");
+		Dictionary<FullyQualifiedGitHubRepoName, GitRepository> repos = [];
+		ProjectDirector.MergeRemoteRepos(repos, AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(dev), Owner("KTSU-DEV"), result.Repos);
+
+		foreach ((FullyQualifiedGitHubRepoName key, GitRepository repo) in repos)
+		{
+			GitHubRepository gitHubRepo = (GitHubRepository)repo;
+			Assert.AreEqual(Owner("ktsu-dev"), gitHubRepo.OwnerName);
+			Assert.AreEqual(key, FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>($"{gitHubRepo.OwnerName}.{gitHubRepo.RepoName}"));
+		}
+
+		GitRepository foo = repos[FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("ktsu-dev.Foo")];
+		foreach ((FullyQualifiedGitHubRepoName siblingKey, GitRepository _) in ProjectDirector.PairSiblings(foo, repos.Values))
+		{
+			Assert.IsTrue(repos.ContainsKey(siblingKey), $"sibling key {siblingKey} is not a known repository");
+		}
+	}
+
 	[TestMethod]
 	public void SyncingARefusedOwnerLogsItAndLeavesTheOptionsAlone()
 	{
@@ -209,5 +247,59 @@ public sealed class OwnerFetchTests
 		Assert.AreEqual("alpha", client.Credentials.Login, "The owner should be read with its own token.");
 		Assert.IsTrue(options.GitHubOwnerInfo.ContainsKey(Owner("alpha")));
 		Assert.IsTrue(options.Repos.ContainsKey(FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("alpha.One")));
+	}
+
+	/// <summary>
+	/// Adding an owner whose repositories are already cloned under the dev directory records those
+	/// clones straight away, so Fetch All, Pull All and the background fetch include them without a
+	/// manual Scan (ktsu-dev/ProjectDirector#536).
+	/// </summary>
+	[TestMethod]
+	public void SyncingAnOwnerRecordsItsRepositoriesAlreadyClonedUnderTheDevDirectory()
+	{
+		using FakeGitHub fake = new(path => path switch
+		{
+			_ when path.EndsWith("/users/alpha", StringComparison.Ordinal) => (200, """{"login":"alpha","id":1,"type":"User"}"""),
+			_ when path.EndsWith("/users/alpha/repos", StringComparison.Ordinal) => (200, $"[{RepoJson("alpha", "One")},{RepoJson("alpha", "Two")}]"),
+			_ => (404, """{"message":"not routed"}"""),
+		});
+		string dev = Directory.CreateDirectory(Path.Join(Path.GetTempPath(), $"ktsu_pd_{Guid.NewGuid():N}")).FullName;
+		try
+		{
+			string clone = Path.Join(dev, "alpha", "One");
+			Assert.IsTrue(GitCli.Run("init", clone).Succeeded, "git init failed.");
+			using ProjectDirectorOptions options = new()
+			{
+				DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(dev),
+			};
+
+			bool changed = ProjectDirector.SyncOwner(ClientFor(fake.BaseAddress), options, Owner("alpha"), GitHubToken.Create<GitHubToken>(string.Empty), _ => { });
+
+			Assert.IsTrue(changed);
+			FullyQualifiedLocalRepoPath clonePath = FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(Path.GetFullPath(clone));
+			Assert.HasCount(1, options.ClonedRepos, "Only the repository on disk should be recorded as cloned.");
+			Assert.IsTrue(options.ClonedRepos.TryGetValue(clonePath, out FullyQualifiedGitHubRepoName? recorded), "The existing clone should be recorded as soon as its owner is added.");
+			Assert.AreEqual(FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("alpha.One"), recorded);
+		}
+		finally
+		{
+			try
+			{
+				foreach (string file in Directory.EnumerateFiles(dev, "*", SearchOption.AllDirectories))
+				{
+					File.SetAttributes(file, FileAttributes.Normal);
+				}
+
+				Directory.Delete(dev, recursive: true);
+			}
+			catch (IOException)
+			{
+				// A best-effort cleanup of a temp directory is not worth failing a test over.
+			}
+			catch (UnauthorizedAccessException)
+			{
+				// As above.
+			}
+		}
 	}
 }
