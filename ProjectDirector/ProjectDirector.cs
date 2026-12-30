@@ -814,7 +814,7 @@ internal sealed class ProjectDirector
 				credential => QueueLogIfAny(ApplyOwnerToken(owner, credential is global::ktsu.CredentialCache.CredentialWithToken withToken ? withToken.Token.ToString() : string.Empty)));
 		}
 
-		Clones.RefreshIfRequested(RefreshPage);
+		Clones.RefreshIfRequested(RefreshAfterClones);
 
 		_ = PopupSetDevDirectory.ShowIfOpen();
 		_ = PopupAddNewGitHubOwner.ShowIfOpen();
@@ -941,6 +941,61 @@ internal sealed class ProjectDirector
 	/// <returns>The clone, which touches no UI state.</returns>
 	internal static Action MakeClone(GitRemotePath remotePath, FullyQualifiedLocalRepoPath localPath, Action<string, GitResult> log) =>
 		() => log($"Cloning {remotePath}", GitCli.Run("clone", remotePath.ToString(), localPath.ToString()));
+
+	/// <summary>
+	/// Records the clones that finished and refreshes the page only as far as they affect it.
+	/// </summary>
+	/// <param name="completed">The folders whose clones finished.</param>
+	/// <remarks>
+	/// Cloning takes a while, so another repository is often selected by the time a clone finishes.
+	/// Refreshing only the selected repository left the cloned one out of
+	/// <see cref="ProjectDirectorOptions.ClonedRepos"/>, so Fetch All, Pull All and the background fetch
+	/// skipped it. The selected page is refreshed in full only when its own clone finished. Otherwise
+	/// its comparison runs again, because every repository is its sibling and the new clone has files
+	/// to compare, but its browse path and compare file are left where they are.
+	/// </remarks>
+	private void RefreshAfterClones(IReadOnlyList<FullyQualifiedLocalRepoPath> completed)
+	{
+		if (RecordCompletedClones(Options, completed))
+		{
+			QueueSaveOptions();
+		}
+
+		if (!Options.Repos.TryGetValue(Options.BaseRepo, out GitRepository? selected))
+		{
+			return;
+		}
+
+		if (completed.Contains(selected.LocalPath))
+		{
+			RefreshPage();
+		}
+		else
+		{
+			UpdateSimilarRepos(selected);
+		}
+	}
+
+	/// <summary>
+	/// Records, from disk, the clone status of the repositories in the folders whose clones finished.
+	/// </summary>
+	/// <param name="options">The options whose repositories and clones are updated.</param>
+	/// <param name="completed">The folders whose clones finished, successfully or not.</param>
+	/// <returns><see langword="true"/> if any repository's clone status changed.</returns>
+	internal static bool RecordCompletedClones(ProjectDirectorOptions options, IEnumerable<FullyQualifiedLocalRepoPath> completed)
+	{
+		Ensure.NotNull(options);
+		Ensure.NotNull(completed);
+
+		HashSet<FullyQualifiedLocalRepoPath> folders = [.. completed];
+		bool changed = false;
+		foreach (GitRepository repo in options.Repos.Values.Where(repo => folders.Contains(repo.LocalPath)).ToArray())
+		{
+			changed |= UpdateClonedStatus(options, repo);
+		}
+
+		return changed;
+	}
 
 	private void RefreshPage()
 	{
