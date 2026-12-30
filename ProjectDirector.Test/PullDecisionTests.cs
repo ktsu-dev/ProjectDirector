@@ -3,6 +3,7 @@
 namespace ktsu.ProjectDirector.Test;
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 using ktsu.Semantics.Strings;
@@ -173,5 +174,59 @@ public sealed class PullDecisionTests
 		{
 			Cleanup(root);
 		}
+	}
+
+	/// <summary>
+	/// Pull All must not pull a dirty working tree without asking: it splits the clones into the
+	/// ones it pulls straight away and the ones it asks about, keeping each in the order given.
+	/// </summary>
+	[TestMethod]
+	public void PullAllPartitionsCleanFromDirtyTrees()
+	{
+		// Arrange
+		FullyQualifiedLocalRepoPath cleanFirst = CreateCommittedRepository();
+		FullyQualifiedLocalRepoPath dirtyFirst = CreateCommittedRepository();
+		FullyQualifiedLocalRepoPath cleanSecond = CreateCommittedRepository();
+		FullyQualifiedLocalRepoPath dirtySecond = CreateCommittedRepository();
+
+		try
+		{
+			File.WriteAllText(Path.Join(dirtyFirst.WeakString, "tracked.txt"), "modified\n");
+			File.WriteAllText(Path.Join(dirtySecond.WeakString, "untracked.txt"), "new\n");
+
+			// Act
+			(List<FullyQualifiedLocalRepoPath> clean, List<FullyQualifiedLocalRepoPath> dirty) =
+				ProjectDirector.PartitionForPullAll([cleanFirst, dirtyFirst, cleanSecond, dirtySecond]);
+
+			// Assert
+			CollectionAssert.AreEqual(new[] { cleanFirst, cleanSecond }, clean);
+			CollectionAssert.AreEqual(new[] { dirtyFirst, dirtySecond }, dirty);
+		}
+		finally
+		{
+			Cleanup(cleanFirst);
+			Cleanup(dirtyFirst);
+			Cleanup(cleanSecond);
+			Cleanup(dirtySecond);
+		}
+	}
+
+	/// <summary>
+	/// The one prompt Pull All shows must name every repository it is asking about.
+	/// </summary>
+	[TestMethod]
+	public void PullAllConfirmationNamesEveryDirtyRepository()
+	{
+		// Arrange
+		FullyQualifiedLocalRepoPath first = Path.Join(Path.GetTempPath(), "ktsu_pd_first").As<FullyQualifiedLocalRepoPath>();
+		FullyQualifiedLocalRepoPath second = Path.Join(Path.GetTempPath(), "ktsu_pd_second").As<FullyQualifiedLocalRepoPath>();
+
+		// Act
+		string text = ProjectDirector.DescribePullAllConfirmation([first, second]);
+
+		// Assert
+		StringAssert.Contains(text, first.WeakString);
+		StringAssert.Contains(text, second.WeakString);
+		StringAssert.Contains(text, "These 2 repositories have uncommitted changes");
 	}
 }
