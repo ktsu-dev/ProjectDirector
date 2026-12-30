@@ -3,6 +3,7 @@
 namespace ktsu.ProjectDirector;
 
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Text;
 
 using ktsu.RunCommand;
@@ -122,14 +123,22 @@ internal static class GitCli
 	}
 
 	/// <summary>
-	/// Determines whether the given directory is inside a git working tree.
+	/// Determines whether the given directory is the root of a Git working tree.
 	/// </summary>
 	/// <param name="path">The directory to test.</param>
-	/// <returns><see langword="true"/> if the path is inside a working tree.</returns>
-	internal static bool IsRepository(string path) =>
-		!string.IsNullOrEmpty(path)
-		&& Directory.Exists(path)
-		&& RunIn(path, "rev-parse", "--is-inside-work-tree").Succeeded;
+	/// <returns><see langword="true"/> only for a working tree root.</returns>
+	internal static bool IsRepository(string path)
+	{
+		if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
+		{
+			return false;
+		}
+
+		// A bare repository reports false but still exits successfully. A subdirectory reports
+		// true followed by its path relative to the root. Only the root has an empty prefix.
+		GitResult result = RunIn(path, "rev-parse", "--is-inside-work-tree", "--show-prefix");
+		return result.Succeeded && result.OutputText == "true";
+	}
 
 	/// <summary>
 	/// Gets the URL configured for a remote, or an empty string when the remote does not exist.
@@ -230,6 +239,62 @@ internal static class GitCli
 	}
 
 	/// <summary>
+	/// Lists the paths that have unresolved merge conflicts, relative to the working tree root.
+	/// </summary>
+	/// <param name="repositoryPath">The working tree to query.</param>
+	/// <returns>
+	/// Every unmerged path (status <c>DD</c>, <c>AU</c>, <c>UD</c>, <c>UA</c>, <c>DU</c>, <c>AA</c> or
+	/// <c>UU</c>), or an empty collection when there are none or git failed.
+	/// </returns>
+	internal static Collection<string> ListUnmergedPaths(string repositoryPath)
+	{
+		GitResult result = RunIn(repositoryPath, "diff", "--name-only", "--diff-filter=U", "-z");
+
+		Collection<string> paths = [];
+		if (!result.Succeeded)
+		{
+			return paths;
+		}
+
+		// Keep the first of any repeated path, so each conflicted file is named once.
+		foreach (string path in result.Output.Split('\0').Where(path => path.Length > 0).Distinct(StringComparer.Ordinal))
+		{
+			paths.Add(path);
+		}
+
+		return paths;
+	}
+
+	/// <summary>
+	/// Explains why a repository with unresolved conflicts cannot be committed, naming the paths.
+	/// </summary>
+	/// <param name="unmerged">The unmerged paths, as <see cref="ListUnmergedPaths"/> reports them.</param>
+	/// <returns>One line saying what is wrong, then one indented path per line, capped.</returns>
+	internal static string DescribeUnmergedPaths(Collection<string> unmerged)
+	{
+		Ensure.NotNull(unmerged);
+
+		const int maxListed = 20;
+		StringBuilder builder = new();
+		_ = builder.Append(unmerged.Count == 1
+			? "Not committing: 1 file has unresolved merge conflicts. Resolve it in git, then commit:"
+			: $"Not committing: {unmerged.Count} files have unresolved merge conflicts. Resolve them in git, then commit:");
+
+		int listed = Math.Min(unmerged.Count, maxListed);
+		for (int i = 0; i < listed; ++i)
+		{
+			_ = builder.Append("\n    ").Append(unmerged[i]);
+		}
+
+		if (unmerged.Count > listed)
+		{
+			_ = builder.Append($"\n    ... and {unmerged.Count - listed} more");
+		}
+
+		return builder.ToString();
+	}
+
+	/// <summary>
 	/// Stages every change, tracked or otherwise, then commits them.
 	/// </summary>
 	/// <param name="repositoryPath">The working tree to commit.</param>
@@ -238,12 +303,22 @@ internal static class GitCli
 	/// <remarks>
 	/// The commit is skipped when staging fails, rather than committing whatever happened to make
 	/// it into the index: recording a subset of what the user agreed to, without saying so, is
-	/// worse than recording nothing. A clean tree is not a failure of this method -- git itself
+	/// worse than recording nothing. Nothing is staged when any path has unresolved merge conflicts,
+	/// and the refusal is returned as a failed staging result naming them. A clean tree is not a failure of this method -- git itself
 	/// refuses with a non-zero exit, and that refusal is returned as the commit result so the
 	/// caller can report git's own wording.
 	/// </remarks>
 	internal static GitCommitOutcome StageAllAndCommit(string repositoryPath, string message)
 	{
+		// git add marks an unmerged path resolved whatever its content, so staging one would commit
+		// its conflict markers and conclude (or split) the merge, rebase or cherry-pick that left it.
+		// git commit -a refuses here; add --all followed by commit gets around that refusal.
+		Collection<string> unmerged = ListUnmergedPaths(repositoryPath);
+		if (unmerged.Count > 0)
+		{
+			return new GitCommitOutcome(new GitResult(1, string.Empty, DescribeUnmergedPaths(unmerged)), null);
+		}
+
 		GitResult staged = RunIn(repositoryPath, "add", "--all");
 
 		return staged.Succeeded
