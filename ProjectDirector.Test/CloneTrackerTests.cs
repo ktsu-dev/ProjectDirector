@@ -3,6 +3,7 @@
 namespace ktsu.ProjectDirector.Test;
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +23,9 @@ public sealed class CloneTrackerTests
 {
 	private static FullyQualifiedLocalRepoPath LocalPath(string name) =>
 		FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(Path.Join(Path.GetTempPath(), "dev", name));
+
+	private static FullyQualifiedLocalRepoPath AbsolutePath(string path) =>
+		FullyQualifiedLocalRepoPath.Create<FullyQualifiedLocalRepoPath>(Path.GetFullPath(path));
 
 	[TestMethod]
 	public void ASecondCloneIntoTheSameFolderIsRefusedWhileTheFirstRuns()
@@ -111,15 +115,92 @@ public sealed class CloneTrackerTests
 		CloneTracker clones = new();
 		int refreshes = 0;
 
-		clones.RefreshIfRequested(() => refreshes++);
+		clones.RefreshIfRequested(_ => refreshes++);
 		Assert.AreEqual(0, refreshes);
 
 		clones.Complete(LocalPath("A"));
-		clones.RefreshIfRequested(() => refreshes++);
-		clones.RefreshIfRequested(() => refreshes++);
+		clones.RefreshIfRequested(_ => refreshes++);
+		clones.RefreshIfRequested(_ => refreshes++);
 
 		Assert.AreEqual(1, refreshes);
 	}
+
+	/// <summary>
+	/// The refresh is told which folders finished, because another repository is usually selected by
+	/// the time a clone does (ktsu-dev/ProjectDirector#481).
+	/// </summary>
+	[TestMethod]
+	public void RefreshIfRequestedReportsEachCompletedFolderOnce()
+	{
+		CloneTracker clones = new();
+		List<IReadOnlyList<FullyQualifiedLocalRepoPath>> refreshes = [];
+		Assert.IsTrue(clones.TryStart(LocalPath("A")));
+		Assert.IsTrue(clones.TryStart(LocalPath("B")));
+
+		clones.Complete(LocalPath("B"));
+		clones.Complete(LocalPath("A"));
+		clones.RefreshIfRequested(refreshes.Add);
+		clones.RefreshIfRequested(refreshes.Add);
+
+		Assert.HasCount(1, refreshes);
+		Assert.AreSequenceEqual([LocalPath("B"), LocalPath("A")], [.. refreshes[0]]);
+	}
+
+	/// <summary>
+	/// A clone that finishes while another repository is selected is still recorded as cloned, so
+	/// Fetch All, Pull All and the background fetch include it (ktsu-dev/ProjectDirector#481).
+	/// </summary>
+	[TestMethod]
+	public void ACompletedCloneIsRecordedAsClonedWhicheverRepositoryIsSelected()
+	{
+		string root = Path.Join(Path.GetTempPath(), $"ktsu_pd_{Guid.NewGuid():N}");
+		try
+		{
+			string selectedPath = Path.Join(root, "ktsu-dev", "Selected");
+			string clonedPath = Path.Join(root, "ktsu-dev", "Cloned");
+			Assert.IsTrue(GitCli.Run("init", selectedPath).Succeeded, "git init failed.");
+			Assert.IsTrue(GitCli.Run("init", clonedPath).Succeeded, "git init failed.");
+			FullyQualifiedGitHubRepoName selectedName = FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("ktsu-dev.Selected");
+			FullyQualifiedGitHubRepoName clonedName = FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("ktsu-dev.Cloned");
+			using ProjectDirectorOptions options = new()
+			{
+				BaseRepo = selectedName,
+			};
+			options.Repos[selectedName] = Repository(selectedPath, "Selected");
+			options.Repos[clonedName] = Repository(clonedPath, "Cloned");
+			options.ClonedRepos[AbsolutePath(selectedPath)] = selectedName;
+
+			bool changed = ProjectDirector.RecordCompletedClones(options, [AbsolutePath(clonedPath)]);
+
+			Assert.IsTrue(changed);
+			Assert.IsTrue(options.ClonedRepos.TryGetValue(AbsolutePath(clonedPath), out FullyQualifiedGitHubRepoName? recorded), "The finished clone should be recorded although another repository is selected.");
+			Assert.AreEqual(clonedName, recorded);
+			Assert.HasCount(2, options.ClonedRepos);
+		}
+		finally
+		{
+			TryDeleteDirectory(root);
+		}
+	}
+
+	[TestMethod]
+	public void AFailedCloneIsNotRecordedAsCloned()
+	{
+		string missing = Path.Join(Path.GetTempPath(), $"ktsu_pd_{Guid.NewGuid():N}", "Failed");
+		FullyQualifiedGitHubRepoName name = FullyQualifiedGitHubRepoName.Create<FullyQualifiedGitHubRepoName>("ktsu-dev.Failed");
+		using ProjectDirectorOptions options = new();
+		options.Repos[name] = Repository(missing, "Failed");
+
+		Assert.IsFalse(ProjectDirector.RecordCompletedClones(options, [AbsolutePath(missing)]));
+		Assert.IsEmpty(options.ClonedRepos);
+	}
+
+	private static GitHubRepository Repository(string localPath, string repoName) => new()
+	{
+		OwnerName = GitHubOwnerName.Create<GitHubOwnerName>("ktsu-dev"),
+		RepoName = GitHubRepoName.Create<GitHubRepoName>(repoName),
+		LocalPath = AbsolutePath(localPath),
+	};
 
 	[TestMethod]
 	public void MakeCloneClonesTheRemoteIntoTheFolderAndLogsTheResult()
