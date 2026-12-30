@@ -123,14 +123,22 @@ internal static class GitCli
 	}
 
 	/// <summary>
-	/// Determines whether the given directory is inside a git working tree.
+	/// Determines whether the given directory is the root of a Git working tree.
 	/// </summary>
 	/// <param name="path">The directory to test.</param>
-	/// <returns><see langword="true"/> if the path is inside a working tree.</returns>
-	internal static bool IsRepository(string path) =>
-		!string.IsNullOrEmpty(path)
-		&& Directory.Exists(path)
-		&& RunIn(path, "rev-parse", "--is-inside-work-tree").Succeeded;
+	/// <returns><see langword="true"/> only for a working tree root.</returns>
+	internal static bool IsRepository(string path)
+	{
+		if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
+		{
+			return false;
+		}
+
+		// A bare repository reports false but still exits successfully. A subdirectory reports
+		// true followed by its path relative to the root. Only the root has an empty prefix.
+		GitResult result = RunIn(path, "rev-parse", "--is-inside-work-tree", "--show-prefix");
+		return result.Succeeded && result.OutputText == "true";
+	}
 
 	/// <summary>
 	/// Gets the URL configured for a remote, or an empty string when the remote does not exist.

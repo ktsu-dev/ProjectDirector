@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Numerics;
 using System.Text;
@@ -43,7 +44,7 @@ internal sealed class ProjectDirector
 	private ConcurrentQueue<string> LogQueue { get; } = new();
 	private ImGuiPopups.InputString PopupSetDevDirectory { get; } = new();
 	private ImGuiPopups.InputString PopupAddNewGitHubOwner { get; } = new();
-	private ImGuiPopups.InputString PopupSetGitHubOwnerToken { get; } = new();
+	private OwnerTokenPopup PopupSetGitHubOwnerToken { get; } = new();
 	private ImGuiPopups.Prompt PopupConfirmPull { get; } = new();
 	private ImGuiPopups.InputString PopupCommitMessage { get; } = new();
 	private Collection<RelativePath> BrowserContentsBase { get; set; } = [];
@@ -55,6 +56,13 @@ internal sealed class ProjectDirector
 	/// <c>BeginMenu</c> does not work, so the menu records the owner and the tick opens it.
 	/// </summary>
 	private GitHubOwnerName? OwnerPendingTokenPopup { get; set; }
+
+	/// <summary>
+	/// Opens the token popup for <paramref name="owner"/> on the next tick, as its entry in the
+	/// "Set GitHub Owner Token" menu does.
+	/// </summary>
+	/// <param name="owner">The owner whose token to ask for.</param>
+	internal void RequestOwnerToken(GitHubOwnerName owner) => OwnerPendingTokenPopup = owner;
 
 	/// <summary>
 	/// The clones running in the background, whose completion the tick hands to <see cref="RefreshPage"/>.
@@ -85,7 +93,33 @@ internal sealed class ProjectDirector
 		OnAppMenu = ShowMenu,
 		OnMoveOrResize = WindowResized,
 		OnRender = Tick,
+		OnStart = () => ImGuiApp.SetGlobalScale(RestorableScale(Options.UiScale)),
+		OnGlobalScaleChanged = UiScaleChanged,
 	};
+
+	/// <summary>The smallest scale <see cref="ImGuiApp.SetGlobalScale"/> accepts.</summary>
+	internal const float UiScaleMin = 0.5f;
+
+	/// <summary>The largest scale <see cref="ImGuiApp.SetGlobalScale"/> accepts.</summary>
+	internal const float UiScaleMax = 3f;
+
+	/// <summary>
+	/// Brings a saved UI scale into the range <see cref="ImGuiApp.SetGlobalScale"/> accepts.
+	/// </summary>
+	/// <param name="saved">The scale read from the options file.</param>
+	/// <returns>The scale to start with.</returns>
+	/// <remarks>
+	/// <see cref="ImGuiApp.SetGlobalScale"/> throws outside its range, and it runs at startup, so a
+	/// hand-edited settings file must not be able to stop the application from starting.
+	/// </remarks>
+	internal static float RestorableScale(float saved) =>
+		float.IsFinite(saved) ? Math.Clamp(saved, UiScaleMin, UiScaleMax) : 1f;
+
+	private void UiScaleChanged(float scale)
+	{
+		Options.UiScale = scale;
+		QueueSaveOptions();
+	}
 
 	private const int LogLinesMax = 100;
 
@@ -423,9 +457,69 @@ internal sealed class ProjectDirector
 		}
 	}
 
-	private void FetchAllReposIfStale() => Options.ClonedRepos.Values.ForEach(FetchRepoIfStale);
-	private void FetchAllRepos() => Options.ClonedRepos.Values.ForEach(FetchRepo);
-	private void PullAllRepos() => Options.ClonedRepos.Values.ForEach(PullRepo);
+	private void FetchAllReposIfStale() => ForEachPresentClone(FetchRepoIfStale);
+	private void FetchAllRepos() => ForEachPresentClone(FetchRepo);
+	private void PullAllRepos() => ForEachPresentClone(PullRepo);
+
+	/// <summary>
+	/// Runs an action for every recorded clone, after forgetting the ones whose folder is gone.
+	/// </summary>
+	/// <param name="action">The git operation to run for each clone.</param>
+	private void ForEachPresentClone(Action<FullyQualifiedGitHubRepoName> action)
+	{
+		ForgetMissingClones();
+		Options.ClonedRepos.Values.ForEach(action);
+	}
+
+	/// <summary>
+	/// Stops treating a clone whose folder was deleted or moved outside the app as cloned, before
+	/// any git command is started against it.
+	/// </summary>
+	/// <remarks>
+	/// Otherwise the background fetch runs git against the missing folder about once a minute for
+	/// good, and each failure is a log line that pushes real output out of the capped log.
+	/// </remarks>
+	private void ForgetMissingClones()
+	{
+		Collection<FullyQualifiedLocalRepoPath> missing = PruneMissingClonedRepos(Options.ClonedRepos, Directory.Exists);
+		if (missing.Count == 0)
+		{
+			return;
+		}
+
+		foreach (FullyQualifiedLocalRepoPath path in missing)
+		{
+			QueueLog($"[{DateTimeOffset.Now}] {path} is no longer there, so it is no longer treated as cloned");
+		}
+
+		QueueSaveOptions();
+	}
+
+	/// <summary>
+	/// Removes the recorded clones whose folder no longer exists.
+	/// </summary>
+	/// <param name="clonedRepos">The recorded clones, keyed by path.</param>
+	/// <param name="directoryExists">Whether a folder exists. <see cref="Directory.Exists(string)"/> outside tests.</param>
+	/// <returns>The paths that were removed.</returns>
+	/// <remarks>
+	/// This runs on the render thread every frame, so it asks only whether the folder exists, which
+	/// is cheap, rather than whether it is still a repository, which would start a git process.
+	/// </remarks>
+	internal static Collection<FullyQualifiedLocalRepoPath> PruneMissingClonedRepos(
+		Dictionary<FullyQualifiedLocalRepoPath, FullyQualifiedGitHubRepoName> clonedRepos,
+		Func<string, bool> directoryExists)
+	{
+		Ensure.NotNull(clonedRepos);
+		Ensure.NotNull(directoryExists);
+
+		Collection<FullyQualifiedLocalRepoPath> missing = [.. clonedRepos.Keys.Where(path => !directoryExists(path))];
+		foreach (FullyQualifiedLocalRepoPath path in missing)
+		{
+			_ = clonedRepos.Remove(path);
+		}
+
+		return missing;
+	}
 
 	private void FetchRepo(FullyQualifiedGitHubRepoName repoName)
 	{
@@ -717,8 +811,7 @@ internal sealed class ProjectDirector
 			PopupSetGitHubOwnerToken.Open(
 				$"Set Token for {owner}",
 				"Personal Access Token",
-				string.Empty,
-				result => QueueLogIfAny(ApplyOwnerToken(owner, result)));
+				credential => QueueLogIfAny(ApplyOwnerToken(owner, credential is global::ktsu.CredentialCache.CredentialWithToken withToken ? withToken.Token.ToString() : string.Empty)));
 		}
 
 		Clones.RefreshIfRequested(RefreshPage);
@@ -944,11 +1037,15 @@ internal sealed class ProjectDirector
 			{
 				PopupSetDevDirectory.Open("Set Dev Directory?", "Set Dev Directory?", Options.DevDirectory, result =>
 				{
-					if (!string.IsNullOrEmpty(result))
-					{
-						Options.DevDirectory = AbsoluteDirectoryPath.Create<AbsoluteDirectoryPath>(result);
-						QueueSaveOptions();
-					}
+					DevDirectoryInput.Apply(
+						result,
+						Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+						devDirectory =>
+						{
+							Options.DevDirectory = devDirectory;
+							QueueSaveOptions();
+						},
+						refusal => QueueLog($"[{DateTimeOffset.Now}] Set Dev Directory: {refusal}"));
 				});
 			}
 
@@ -989,7 +1086,7 @@ internal sealed class ProjectDirector
 				{
 					if (ImGui.MenuItem(owner))
 					{
-						OwnerPendingTokenPopup = owner;
+						RequestOwnerToken(owner);
 					}
 				}
 
@@ -1608,8 +1705,8 @@ internal sealed class ProjectDirector
 		{
 			// A submodule's gitlink is tracked but is a directory on disk, as is a tracked link to
 			// one. Neither has content to diff, so the pair is left out rather than read.
-			if (!TryReadTrackedFile(repoA.LocalPath, match, out string fileContents, out string? reason)
-				|| !TryReadTrackedFile(repoB.LocalPath, match, out string otherFileContents, out reason))
+			if (!TryReadTrackedFile(repoA.LocalPath, match, out TrackedFile file, out string? reason)
+				|| !TryReadTrackedFile(repoB.LocalPath, match, out TrackedFile otherFile, out reason))
 			{
 				if (reason is not null)
 				{
@@ -1619,10 +1716,47 @@ internal sealed class ProjectDirector
 				continue;
 			}
 
-			diffs[RelativeFilePath.Create<RelativeFilePath>(match)] = Differ.Instance.CreateLineDiffs(fileContents, otherFileContents, ignoreWhitespace: false, ignoreCase: false);
+			DiffResult? diff = DiffTrackedFiles(file, otherFile);
+			if (diff is not null)
+			{
+				diffs[RelativeFilePath.Create<RelativeFilePath>(match)] = diff;
+			}
 		}
 
 		return diffs;
+	}
+
+	/// <summary>
+	/// One side of a shared file: its text, or its bytes when it is binary.
+	/// </summary>
+	/// <param name="Text">The file's text, or empty when it is binary, missing or unreadable.</param>
+	/// <param name="Binary">The file's bytes when it is binary, otherwise <see langword="null"/>.</param>
+	private readonly record struct TrackedFile(string Text, byte[]? Binary);
+
+	/// <summary>
+	/// Line-diffs two sides of a shared file, or decides that the pair has no line diff.
+	/// </summary>
+	/// <param name="file">The base repository's side.</param>
+	/// <param name="otherFile">The sibling's side.</param>
+	/// <returns>
+	/// The line diff of two text files; an empty diff for two byte-identical binaries, so they count
+	/// as exact duplicates; or <see langword="null"/> when either side is binary and they differ.
+	/// </returns>
+	/// <remarks>
+	/// A line diff of a binary offers take arrows, and a take rebuilds the file from decoded lines,
+	/// which corrupts it. A differing binary is therefore left out of the comparison rather than given
+	/// blocks, and a binary paired with a text file is never line-diffed either.
+	/// </remarks>
+	private static DiffResult? DiffTrackedFiles(TrackedFile file, TrackedFile otherFile)
+	{
+		if (file.Binary is null && otherFile.Binary is null)
+		{
+			return Differ.Instance.CreateLineDiffs(file.Text, otherFile.Text, ignoreWhitespace: false, ignoreCase: false);
+		}
+
+		return file.Binary is not null && otherFile.Binary is not null && file.Binary.AsSpan().SequenceEqual(otherFile.Binary)
+			? new([], [], [])
+			: null;
 	}
 
 	/// <summary>
@@ -1631,7 +1765,10 @@ internal sealed class ProjectDirector
 	/// </summary>
 	/// <param name="repoPath">The working tree.</param>
 	/// <param name="relativePath">The tracked path, relative to <paramref name="repoPath"/>.</param>
-	/// <param name="contents">The file's text, or empty when it is missing or cannot be read.</param>
+	/// <param name="contents">
+	/// The file's text, or its bytes when <see cref="BinaryFiles.IsBinary"/> says it is binary. Empty
+	/// text when it is missing or cannot be read.
+	/// </param>
 	/// <param name="reason">
 	/// Why an existing file could not be read, or <see langword="null"/> when there is nothing to
 	/// report: the file was read, was missing, or is a directory.
@@ -1641,9 +1778,9 @@ internal sealed class ProjectDirector
 	/// Every failure is answered rather than thrown. The whole-repository comparison runs on a task
 	/// nobody observes, and the single-file re-diff runs on the render thread.
 	/// </remarks>
-	private static bool TryReadTrackedFile(string repoPath, string relativePath, out string contents, out string? reason)
+	private static bool TryReadTrackedFile(string repoPath, string relativePath, out TrackedFile contents, out string? reason)
 	{
-		contents = string.Empty;
+		contents = new(string.Empty, null);
 		reason = null;
 
 		string fullPath = Path.Join(repoPath, relativePath);
@@ -1654,7 +1791,16 @@ internal sealed class ProjectDirector
 
 		try
 		{
-			contents = File.ReadAllText(fullPath);
+			byte[] bytes = File.ReadAllBytes(fullPath);
+			if (BinaryFiles.IsBinary(bytes))
+			{
+				contents = new(string.Empty, bytes);
+				return true;
+			}
+
+			// Decoded the way File.ReadAllText decodes: UTF-8 unless a byte order mark says otherwise.
+			using StreamReader reader = new(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+			contents = new(reader.ReadToEnd(), null);
 			return true;
 		}
 		catch (FileNotFoundException)
@@ -1672,9 +1818,9 @@ internal sealed class ProjectDirector
 		}
 	}
 
-	private static string ReadFileOrEmpty(string repoPath, string relativePath)
+	private static TrackedFile ReadFileOrEmpty(string repoPath, string relativePath)
 	{
-		_ = TryReadTrackedFile(repoPath, relativePath, out string contents, out _);
+		_ = TryReadTrackedFile(repoPath, relativePath, out TrackedFile contents, out _);
 		return contents;
 	}
 
@@ -1700,17 +1846,14 @@ internal sealed class ProjectDirector
 				: null;
 	}
 
-	private static DiffResult DiffSingleFile(GitRepository repoA, GitRepository repoB, RelativeFilePath filePath)
+	private static DiffResult? DiffSingleFile(GitRepository repoA, GitRepository repoB, RelativeFilePath filePath)
 	{
 		if (repoA == repoB || !GitCli.IsRepository(repoA.LocalPath) || !GitCli.IsRepository(repoB.LocalPath))
 		{
 			return new([], [], []);
 		}
 
-		string fileContents = ReadFileOrEmpty(repoA.LocalPath, filePath);
-		string otherFileContents = ReadFileOrEmpty(repoB.LocalPath, filePath);
-
-		return Differ.Instance.CreateLineDiffs(fileContents, otherFileContents, ignoreWhitespace: false, ignoreCase: false);
+		return DiffTrackedFiles(ReadFileOrEmpty(repoA.LocalPath, filePath), ReadFileOrEmpty(repoB.LocalPath, filePath));
 	}
 
 	/// <summary>
@@ -1721,7 +1864,7 @@ internal sealed class ProjectDirector
 	/// <param name="filePath">The file to re-diff.</param>
 	internal static void RefreshFileDiff(GitRepository repoA, GitRepository repoB, RelativeFilePath filePath)
 	{
-		DiffResult diff = DiffSingleFile(repoA, repoB, filePath);
+		DiffResult? diff = DiffSingleFile(repoA, repoB, filePath);
 		if (repoB is GitHubRepository gitHubRepo)
 		{
 			FullyQualifiedGitHubRepoName otherRepoName = GetFullyQualifiedRepoName(gitHubRepo.OwnerName, gitHubRepo.RepoName);
@@ -1732,7 +1875,16 @@ internal sealed class ProjectDirector
 			// the right answer rather than reinstating an entry that run left out.
 			if (repoA.SimilarRepoDiffs.TryGetValue(otherRepoName, out Dictionary<RelativeFilePath, DiffResult>? diffs))
 			{
-				diffs[filePath] = diff;
+				// A file that has become a differing binary has no line diff, and is left out the
+				// way a whole comparison leaves it out.
+				if (diff is null)
+				{
+					_ = diffs.Remove(filePath);
+				}
+				else
+				{
+					diffs[filePath] = diff;
+				}
 			}
 		}
 		else
@@ -1871,10 +2023,14 @@ internal sealed class ProjectDirector
 
 		ShowWholeDiffSummary(diff);
 
+		// The padding only has to apply to the child's own Begin, so it is popped whatever BeginChild
+		// returns. A child squeezed out of view returns false, and popping only on true left the
+		// style stack unbalanced, which aborts the process natively at the next End (#475).
 		ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0, 0));
-		if (ImGui.BeginChild("Diff", new(0, 0), ImGuiChildFlags.None, ImGuiWindowFlags.NoDecoration))
+		bool diffVisible = ImGui.BeginChild("Diff", new(0, 0), ImGuiChildFlags.None, ImGuiWindowFlags.NoDecoration);
+		ImGui.PopStyleVar();
+		if (diffVisible)
 		{
-			ImGui.PopStyleVar();
 			DividerDiff.Tick(dt);
 		}
 
@@ -2033,6 +2189,19 @@ internal sealed class ProjectDirector
 		}
 	}
 
+	/// <summary>
+	/// Gets the line number the side-by-side diff shows beside a line.
+	/// </summary>
+	/// <param name="lineIndex">The line's 0-based index into the file's pieces, or a negative value for a filler row.</param>
+	/// <returns>The 1-based line number an editor and a <c>git diff</c> hunk header use, or null for a filler row.</returns>
+	/// <remarks>
+	/// Every caller passes an index into DiffPlex's <c>PiecesOld</c> or <c>PiecesNew</c>, which count
+	/// from 0. Showing it as given labelled the first line <c>0</c> and put every hunk one line above
+	/// where an editor finds it.
+	/// </remarks>
+	internal static string? DiffLineNumber(int lineIndex) =>
+		lineIndex >= 0 ? (lineIndex + 1).ToString(CultureInfo.InvariantCulture) : null;
+
 	private static void ShowDiffLines(IEnumerable<string> lines, int lineIndex, string prefix, Vector4 color)
 	{
 		foreach (string line in lines)
@@ -2040,9 +2209,10 @@ internal sealed class ProjectDirector
 			if (ImGui.TableNextColumn())
 			{
 				ImGui.TableSetBgColor(ImGuiTableBgTarget.RowBg0, ImGui.ColorConvertFloat4ToU32(color));
-				if (lineIndex >= 0)
+				if (DiffLineNumber(lineIndex) is string number)
 				{
-					ImGui.TextUnformatted($"{lineIndex++}");
+					ImGui.TextUnformatted(number);
+					lineIndex++;
 				}
 			}
 
@@ -2102,6 +2272,8 @@ internal sealed class ProjectDirector
 		Collection<RelativePath> directories = ListBrowserDirectories(allFilesystemEntries, baseRoot, compareRoot);
 		Collection<RelativePath> files = allFilesystemEntries.Except(directories).ToCollection();
 
+		bool actedOn = false;
+
 		if (ImGui.BeginTable("CompareBrowser", 3, ImGuiTableFlags.Borders))
 		{
 			ImGui.TableSetupColumn("Path", ImGuiTableColumnFlags.WidthStretch, 40);
@@ -2135,11 +2307,19 @@ internal sealed class ProjectDirector
 				bool existsInA = BrowserContentsBase.Contains(path);
 				bool existsInB = BrowserContentsCompare.Contains(path);
 
+				// Every row draws the same Give/Take and X buttons. Without a scope per row they all
+				// share one ID, and only the first row's buttons ever respond to a click.
+				ImGui.PushID(path.WeakString);
+
 				ImGui.TableNextRow();
 				if (ImGui.TableNextColumn())
 				{
-					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns);
-					if (ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+					// Answered by the Selectable itself rather than by hover plus a mouse press: the
+					// row lies under its own Give/Take and X, and a press on one of those would
+					// otherwise also open the directory, so the button never sees its release.
+					bool open = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap);
+					ImGuiProbes.MarkItem("compare-dir", path);
+					if (open)
 					{
 						GitRepository repoA = Options.Repos[Options.BaseRepo];
 						GitRepository repoB = Options.Repos[Options.CompareRepo];
@@ -2155,49 +2335,9 @@ internal sealed class ProjectDirector
 					}
 				}
 
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.ArrowButton("##Copy", ImGuiDir.Right))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, baseRoot, compareRoot));
-					}
-					else if (existsInB && ImGui.ArrowButton("##Copy", ImGuiDir.Left))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, compareRoot, baseRoot));
-					}
+				actedOn |= ShowCompareBrowserActions(path, existsInA, existsInB, baseRoot, compareRoot);
 
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted(existsInA ? "Give" : "Take");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
-
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, baseRoot));
-					}
-					else if (existsInB && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, compareRoot));
-					}
-
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted("Delete");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
+				ImGui.PopID();
 			}
 
 			foreach (RelativePath? path in files)
@@ -2205,59 +2345,28 @@ internal sealed class ProjectDirector
 				bool existsInA = BrowserContentsBase.Contains(path);
 				bool existsInB = BrowserContentsCompare.Contains(path);
 
+				ImGui.PushID(path.WeakString);
+
 				ImGui.TableNextRow();
 				if (ImGui.TableNextColumn())
 				{
-					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns);
+					_ = ImGui.Selectable(path, selected: false, ImGuiSelectableFlags.SpanAllColumns | ImGuiSelectableFlags.AllowOverlap);
 				}
 
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.ArrowButton("##Copy", ImGuiDir.Right))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, baseRoot, compareRoot));
-					}
-					else if (existsInB && ImGui.ArrowButton("##Copy", ImGuiDir.Left))
-					{
-						LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, compareRoot, baseRoot));
-					}
+				actedOn |= ShowCompareBrowserActions(path, existsInA, existsInB, baseRoot, compareRoot);
 
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted(existsInA ? "Give" : "Take");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
-
-				if (ImGui.TableNextColumn() && existsInA != existsInB)
-				{
-					if (existsInA && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, baseRoot));
-					}
-					else if (existsInB && ImGui.Button("X##Remove"))
-					{
-						LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, compareRoot));
-					}
-
-					if (ImGui.IsItemHovered())
-					{
-						if (ImGui.BeginTooltip())
-						{
-							ImGui.TextUnformatted("Delete");
-						}
-
-						ImGui.EndTooltip();
-					}
-				}
+				ImGui.PopID();
 			}
 		}
 
 		ImGui.EndTable();
+
+		// The listing is otherwise rebuilt only on navigation, so a row that was just given, taken
+		// or deleted would keep its buttons, and a second click would act on what is no longer there.
+		if (actedOn)
+		{
+			SwitchCompareBrowserPath(Options.BaseRepo, Options.CompareRepo, Options.BrowsePath);
+		}
 	}
 
 #pragma warning disable CA1502
@@ -2398,6 +2507,69 @@ internal sealed class ProjectDirector
 		}
 
 		_ = PopupPropagateFile.ShowIfOpen();
+	}
+
+	/// <summary>
+	/// Draws a compare browser row's Give or Take arrow and its X, for an entry on one side only.
+	/// </summary>
+	/// <param name="path">The entry, relative to the repository root.</param>
+	/// <param name="existsInA">Whether the base repository has it.</param>
+	/// <param name="existsInB">Whether the compared repository has it.</param>
+	/// <param name="baseRoot">The base repository's working tree.</param>
+	/// <param name="compareRoot">The compared repository's working tree.</param>
+	/// <returns>Whether a button was clicked, so the listing needs re-reading.</returns>
+	private bool ShowCompareBrowserActions(RelativePath path, bool existsInA, bool existsInB, string baseRoot, string compareRoot)
+	{
+		if (existsInA == existsInB)
+		{
+			_ = ImGui.TableNextColumn();
+			_ = ImGui.TableNextColumn();
+			return false;
+		}
+
+		// Whichever side has the entry is the one it is given from, or deleted from.
+		string holderRoot = existsInA ? baseRoot : compareRoot;
+		string otherRoot = existsInA ? compareRoot : baseRoot;
+		bool acted = false;
+
+		if (ImGui.TableNextColumn())
+		{
+			if (ImGui.ArrowButton("##Copy", existsInA ? ImGuiDir.Right : ImGuiDir.Left))
+			{
+				acted = true;
+				LogBrowserFailure("Copying", path, RepoBrowsing.Copy(path, holderRoot, otherRoot));
+			}
+
+			ImGuiProbes.MarkItem(existsInA ? "give" : "take", path);
+			ShowTooltipIfHovered(existsInA ? "Give" : "Take");
+		}
+
+		if (ImGui.TableNextColumn())
+		{
+			if (ImGui.Button("X##Remove"))
+			{
+				acted = true;
+				LogBrowserFailure("Deleting", path, RepoBrowsing.Delete(path, holderRoot));
+			}
+
+			ImGuiProbes.MarkItem("remove", path);
+			ShowTooltipIfHovered("Delete");
+		}
+
+		return acted;
+	}
+
+	private static void ShowTooltipIfHovered(string text)
+	{
+		if (ImGui.IsItemHovered())
+		{
+			if (ImGui.BeginTooltip())
+			{
+				ImGui.TextUnformatted(text);
+			}
+
+			ImGui.EndTooltip();
+		}
 	}
 
 	private void LogBrowserFailure(string action, RelativePath path, string? failure)

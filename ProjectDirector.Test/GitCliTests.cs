@@ -137,7 +137,11 @@ public sealed class GitCliTests
 
 		try
 		{
+			string child = Path.Combine(root, "not a clone");
+			_ = Directory.CreateDirectory(child);
+
 			Assert.IsTrue(GitCli.IsRepository(root));
+			Assert.IsFalse(GitCli.IsRepository(child));
 			Assert.IsFalse(GitCli.IsRepository(outside));
 			Assert.IsFalse(GitCli.IsRepository(Path.Combine(outside, "does-not-exist")));
 			Assert.IsFalse(GitCli.IsRepository(string.Empty));
@@ -146,6 +150,22 @@ public sealed class GitCliTests
 		{
 			TryDeleteDirectory(root);
 			TryDeleteDirectory(outside);
+		}
+	}
+
+	[TestMethod]
+	public void RepositoryDetectionRejectsABareRepository()
+	{
+		string bare = Path.Combine(Path.GetTempPath(), $"ktsu_pd_bare_{Guid.NewGuid():N}");
+
+		try
+		{
+			Assert.IsTrue(GitCli.Run("init", "--bare", bare).Succeeded, "git init --bare failed.");
+			Assert.IsFalse(GitCli.IsRepository(bare));
+		}
+		finally
+		{
+			TryDeleteDirectory(bare);
 		}
 	}
 

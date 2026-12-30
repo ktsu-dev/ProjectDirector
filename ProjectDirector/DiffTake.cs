@@ -81,10 +81,13 @@ internal static class DiffTake
 	/// <param name="lines">The file's new lines, without terminators.</param>
 	/// <returns>Why the file was not written, or null when it was.</returns>
 	/// <remarks>
-	/// A file that does not exist yet, or has no line break to copy, gets
+	/// A file that does not exist yet is created, along with any folder missing above it. One that does
+	/// not exist yet, or has no line break to copy, gets
 	/// <see cref="Environment.NewLine"/> and UTF-8 without a BOM, which is what was written before.
 	/// A path that is a symbolic link is refused rather than written through, because writing through
 	/// it changes the link's target: <c>AGENTS.md -&gt; CLAUDE.md</c> would overwrite <c>CLAUDE.md</c>.
+	/// A file that <see cref="BinaryFiles.IsBinary"/> says is binary is refused too: its bytes do not
+	/// survive being decoded into lines and written back as text.
 	/// A failure is returned rather than thrown, because the take arrows call this on the render thread.
 	/// </remarks>
 	internal static string? WriteLinesPreservingFormat(string path, IEnumerable<string> lines)
@@ -103,12 +106,23 @@ internal static class DiffTake
 
 		try
 		{
+			if (BinaryFiles.IsBinaryFile(path))
+			{
+				return "the destination is a binary file, so it was left unchanged rather than rewritten as text";
+			}
+
 			if (File.Exists(path))
 			{
 				using StreamReader reader = new(path, encoding, detectEncodingFromByteOrderMarks: true);
 				string existing = reader.ReadToEnd();
 				encoding = reader.CurrentEncoding;
 				newLine = DetectNewLine(existing) ?? newLine;
+			}
+			else
+			{
+				// The comparison reads a tracked file whose folder was deleted locally as empty, so
+				// taking a block into it is an ordinary take, not a failure.
+				_ = Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 			}
 
 			File.WriteAllText(path, string.Join(newLine, lines), encoding);

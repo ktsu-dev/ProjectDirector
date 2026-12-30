@@ -1,6 +1,6 @@
-## v1.5.5 (patch)
+## v1.5.9 (patch)
 
-Changes since v1.5.4:
+Changes since v1.5.8:
 
-- [patch] Move to ImGui.App 4.0.0 and drop Silk.NET (Claude)
+- Only recognize Git working tree roots as cloned repositories (LinQin)
 

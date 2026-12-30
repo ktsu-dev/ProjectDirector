@@ -36,6 +36,12 @@ public sealed class ProjectDirectorOptions : AppData<ProjectDirectorOptions>
 
 	public ImGuiAppWindowState WindowState { get; set; } = new();
 
+	/// <summary>
+	/// Gets or sets the UI scale picked in the Accessibility menu. ImGui.App resets its scale to
+	/// 100% at every start and leaves persisting it to the host.
+	/// </summary>
+	public float UiScale { get; set; } = 1f;
+
 	public GitHubLogin GitHubLogin { get; set; } = new();
 
 	/// <summary>

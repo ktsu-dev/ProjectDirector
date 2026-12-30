@@ -141,6 +141,27 @@ public sealed class DiffTakeTests
 		}
 	}
 
+	/// <summary>
+	/// The comparison reads a tracked file whose folder was deleted locally as empty, so the diff offers
+	/// to take every line into it. Taking one recreates the folder rather than failing.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockIntoATrackedFileWhoseFolderIsGoneCreatesTheFolder()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string file = Path.Join(root, "docs", "guides", "guide.md");
+
+			Assert.AreEqual(string.Empty, DiffTake.Take(file, ["# Guide", string.Empty], DateTimeOffset.Now));
+			Assert.AreEqual($"# Guide{Environment.NewLine}", File.ReadAllText(file));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
 	[TestMethod]
 	public void ASuccessfulTakeLogsNothing()
 	{
@@ -189,6 +210,54 @@ public sealed class DiffTakeTests
 		{
 			Cleanup(root);
 		}
+	}
+
+	/// <summary>
+	/// A take arrow on a binary such as <c>icon.png</c> rebuilt it from decoded lines and wrote it
+	/// back as text, corrupting it (#467). A binary destination is refused and left byte for byte.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockIntoABinaryFileIsRefusedAndLeavesItUnchanged()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.png");
+			string right = Path.Join(root, "right.png");
+			byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0xFF, 0xC3, 0x0A, 0x01];
+			File.WriteAllBytes(left, [.. png, 0x0A, 0x02]);
+			File.WriteAllBytes(right, png);
+
+			DiffResult diff = Diff(left, right);
+			string? failure = DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.First()));
+
+			Assert.IsNotNull(failure);
+			StringAssert.Contains(failure, "binary");
+			CollectionAssert.AreEqual(png, File.ReadAllBytes(right), "The binary should not have been rewritten as text.");
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	[TestMethod]
+	public void AUtf16FileIsTextThoughItIsFullOfNulBytes()
+	{
+		Assert.IsFalse(BinaryFiles.IsBinary([.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("one\ntwo\n")]));
+		Assert.IsFalse(BinaryFiles.IsBinary([.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("one\n")]));
+		Assert.IsFalse(BinaryFiles.IsBinary(Encoding.UTF8.GetBytes("one\ntwo\n")));
+		Assert.IsFalse(BinaryFiles.IsBinary([]));
+		Assert.IsTrue(BinaryFiles.IsBinary([0x89, 0x50, 0x4E, 0x47, 0x00]));
+	}
+
+	[TestMethod]
+	public void ANulByteBeyondTheSniffLengthLeavesAFileText()
+	{
+		byte[] content = [.. Enumerable.Repeat((byte)'a', BinaryFiles.SniffLength), 0x00];
+
+		Assert.IsFalse(BinaryFiles.IsBinary(content));
+		Assert.IsTrue(BinaryFiles.IsBinary(content.AsSpan(1)));
 	}
 
 	[TestMethod]
