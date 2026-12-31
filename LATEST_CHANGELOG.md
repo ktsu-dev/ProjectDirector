@@ -1,12 +1,6 @@
-## v1.5.13 (patch)
+## v1.5.14-pre.1 (prerelease)
 
-Changes since v1.5.12:
+Changes since v1.5.13:
 
-- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/pull-all-confirm-457 ([@matt-edmondson](https://github.com/matt-edmondson))
-- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/pull-all-confirm-457 ([@matt-edmondson](https://github.com/matt-edmondson))
-- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/pull-all-confirm-457 ([@matt-edmondson](https://github.com/matt-edmondson))
-- Merge origin/main into claude/pull-all-confirm-457 (Claude)
-- Merge remote-tracking branch 'origin/main' into claude/pull-all-confirm-457 (Claude)
-- Drive Pull All's prompt through the real app (Claude)
-- [patch] Ask before Pull All pulls a repository with uncommitted changes (Claude)
+- Bump the ktsu group with 8 updates (dependabot[bot])
 
