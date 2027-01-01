@@ -141,6 +141,27 @@ public sealed class DiffTakeTests
 		}
 	}
 
+	/// <summary>
+	/// The comparison reads a tracked file whose folder was deleted locally as empty, so the diff offers
+	/// to take every line into it. Taking one recreates the folder rather than failing.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockIntoATrackedFileWhoseFolderIsGoneCreatesTheFolder()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string file = Path.Join(root, "docs", "guides", "guide.md");
+
+			Assert.AreEqual(string.Empty, DiffTake.Take(file, ["# Guide", string.Empty], DateTimeOffset.Now));
+			Assert.AreEqual($"# Guide{Environment.NewLine}", File.ReadAllText(file));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
 	[TestMethod]
 	public void ASuccessfulTakeLogsNothing()
 	{
@@ -189,6 +210,132 @@ public sealed class DiffTakeTests
 		{
 			Cleanup(root);
 		}
+	}
+
+	/// <summary>
+	/// The writer used one line ending, the first one in the file, for every line, so a file whose
+	/// first line was LF and the rest CRLF came back all LF and git showed every line as changed.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockKeepsEachUntouchedLinesOwnEnding()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.txt");
+			string right = Path.Join(root, "right.txt");
+			File.WriteAllBytes(left, Bytes("a\nb\nC\nd\n"));
+			File.WriteAllBytes(right, Bytes("a\nb\r\nc\r\nd\r\n"));
+			DiffResult diff = Diff(left, right);
+
+			Assert.IsNull(DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.Single())));
+
+			CollectionAssert.AreEqual(Bytes("a\nb\r\nC\nd\r\n"), File.ReadAllBytes(right));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// The common case from the issue: a CRLF file with one LF line a script appended. A take
+	/// elsewhere in the file used to rewrite that line to CRLF.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockLeavesAStrayLfLineInACrLfFileAlone()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.txt");
+			string right = Path.Join(root, "right.txt");
+			File.WriteAllBytes(left, Bytes("ONE\r\ntwo\r\nthree\r\nfour\n", bom: true));
+			File.WriteAllBytes(right, Bytes("one\r\ntwo\r\nthree\r\nfour\nfive\r\n", bom: true));
+			DiffResult diff = Diff(left, right);
+
+			Assert.IsNull(DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.First())));
+
+			CollectionAssert.AreEqual(Bytes("ONE\r\ntwo\r\nthree\r\nfour\nfive\r\n", bom: true), File.ReadAllBytes(right));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// Lines a take adds have no ending of their own in the destination, so they get the file's
+	/// first one, and a file that ends without a line break still does.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockGivesAddedLinesTheFilesFirstEndingAndKeepsAMissingFinalBreak()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.txt");
+			string right = Path.Join(root, "right.txt");
+			File.WriteAllBytes(left, Bytes("a\nx\ny\nb\nc"));
+			File.WriteAllBytes(right, Bytes("a\r\nb\nc"));
+			DiffResult diff = Diff(left, right);
+
+			Assert.IsNull(DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.Single())));
+
+			CollectionAssert.AreEqual(Bytes("a\r\nx\r\ny\r\nb\nc"), File.ReadAllBytes(right));
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	/// <summary>
+	/// A take arrow on a binary such as <c>icon.png</c> rebuilt it from decoded lines and wrote it
+	/// back as text, corrupting it (#467). A binary destination is refused and left byte for byte.
+	/// </summary>
+	[TestMethod]
+	public void TakingABlockIntoABinaryFileIsRefusedAndLeavesItUnchanged()
+	{
+		string root = CreateWorkspace();
+		try
+		{
+			string left = Path.Join(root, "left.png");
+			string right = Path.Join(root, "right.png");
+			byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0xFF, 0xC3, 0x0A, 0x01];
+			File.WriteAllBytes(left, [.. png, 0x0A, 0x02]);
+			File.WriteAllBytes(right, png);
+
+			DiffResult diff = Diff(left, right);
+			string? failure = DiffTake.WriteLinesPreservingFormat(right, DiffTake.TakeOldIntoNew(diff, diff.DiffBlocks.First()));
+
+			Assert.IsNotNull(failure);
+			StringAssert.Contains(failure, "binary");
+			CollectionAssert.AreEqual(png, File.ReadAllBytes(right), "The binary should not have been rewritten as text.");
+		}
+		finally
+		{
+			Cleanup(root);
+		}
+	}
+
+	[TestMethod]
+	public void AUtf16FileIsTextThoughItIsFullOfNulBytes()
+	{
+		Assert.IsFalse(BinaryFiles.IsBinary([.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("one\ntwo\n")]));
+		Assert.IsFalse(BinaryFiles.IsBinary([.. Encoding.BigEndianUnicode.GetPreamble(), .. Encoding.BigEndianUnicode.GetBytes("one\n")]));
+		Assert.IsFalse(BinaryFiles.IsBinary(Encoding.UTF8.GetBytes("one\ntwo\n")));
+		Assert.IsFalse(BinaryFiles.IsBinary([]));
+		Assert.IsTrue(BinaryFiles.IsBinary([0x89, 0x50, 0x4E, 0x47, 0x00]));
+	}
+
+	[TestMethod]
+	public void ANulByteBeyondTheSniffLengthLeavesAFileText()
+	{
+		byte[] content = [.. Enumerable.Repeat((byte)'a', BinaryFiles.SniffLength), 0x00];
+
+		Assert.IsFalse(BinaryFiles.IsBinary(content));
+		Assert.IsTrue(BinaryFiles.IsBinary(content.AsSpan(1)));
 	}
 
 	[TestMethod]

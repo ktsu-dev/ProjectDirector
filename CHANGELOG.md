@@ -1,3 +1,109 @@
+## v1.5.14-pre.1 (prerelease)
+
+Changes since v1.5.13:
+
+- Bump the ktsu group with 8 updates (dependabot[bot])
+
+## v1.5.13 (patch)
+
+Changes since v1.5.12:
+
+- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/pull-all-confirm-457 ([@matt-edmondson](https://github.com/matt-edmondson))
+- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/pull-all-confirm-457 ([@matt-edmondson](https://github.com/matt-edmondson))
+- Merge remote-tracking branch 'refs/remotes/origin/main' into claude/pull-all-confirm-457 ([@matt-edmondson](https://github.com/matt-edmondson))
+- Merge origin/main into claude/pull-all-confirm-457 (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/pull-all-confirm-457 (Claude)
+- Drive Pull All's prompt through the real app (Claude)
+- [patch] Ask before Pull All pulls a repository with uncommitted changes (Claude)
+
+## v1.5.12 (patch)
+
+Changes since v1.5.11:
+
+- Merge remote-tracking branch 'origin/main' into fix/466-launch-helper (Claude)
+- Merge remote-tracking branch 'refs/remotes/origin/main' into fix/466-launch-helper ([@matt-edmondson](https://github.com/matt-edmondson))
+- Merge remote-tracking branch 'origin/main' into fix/466-launch-helper (Claude)
+- Merge remote-tracking branch 'origin/main' into fix/466-launch-helper (Claude)
+- [patch] Log a missing GitHub Desktop instead of crashing on Open in GHD (Claude)
+
+## v1.5.11 (patch)
+
+Changes since v1.5.10:
+
+- Merge remote-tracking branch 'origin/main' into fix/446-log-panel-scroll (matt-edmondson)
+- Merge remote-tracking branch 'origin/main' into fix/446-log-panel-scroll (matt-edmondson)
+- Use Path.Join for the log tests' temp directory (matt-edmondson)
+- Move the fetch-and-log step into LogPanel so it is tested (matt-edmondson)
+- Merge remote-tracking branch 'origin/main' into fix/446-log-panel-scroll (Claude)
+- [patch] Let the log panel be scrolled back and stop auto-fetch flooding it (matt-edmondson)
+
+## v1.5.10 (patch)
+
+Changes since v1.5.9:
+
+- Merge remote-tracking branch 'origin/main' into claude/take-keeps-mixed-endings-521 (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/compare-browser-order-503 (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/compare-browser-order-503 (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/take-keeps-mixed-endings-521 (Claude)
+- [patch] Record a GitHub owner's repositories under GitHub's spelling of the owner (matt-edmondson)
+- [patch] Keep each untouched line's own ending when taking a diff block (Claude)
+- [patch] List the compare browser's entries in name order (Claude)
+- [patch] Record a finished clone as cloned while another repo is selected (Claude)
+- [patch] Record an added owner's existing clones as cloned (Claude)
+- Filter unmerged paths with Where and Distinct (Claude)
+- [patch] Refuse to commit a clone with unresolved merge conflicts (Claude)
+
+## v1.5.9 (patch)
+
+Changes since v1.5.8:
+
+- Only recognize Git working tree roots as cloned repositories (LinQin)
+
+## v1.5.8 (patch)
+
+Changes since v1.5.7:
+
+- [patch] Cover the dev directory popup's refusal paths in tests (Claude)
+- Merge remote-tracking branch 'origin/main' into fix/468-diff-line-numbers (Claude)
+- Merge remote-tracking branch 'origin/main' into fix/492-hide-dot-git (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/dev-directory-input-478 (Claude)
+- Share the compare browser's row actions, and stop a directory row's X opening it (Claude)
+- [patch] Make every compare browser row's Give, Take and X respond, and drop them once used (Claude)
+- [patch] Offer only cloned siblings when propagating a file (Claude)
+- Share one helper between background fetch, Fetch All and Pull All (Claude)
+- Test that the background fetch forgets a clone whose folder is gone (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/forget-missing-clones-553 (Claude)
+- Merge remote-tracking branch 'origin/main' into claude/persist-ui-scale-554 (Claude)
+- [patch] Recreate a missing folder when taking a diff block into its file (Claude)
+- [patch] Copy a folder's contents when Give or Take is used on it (Claude)
+- [patch] Read a token as empty when the secret store's static constructor fails (Claude)
+- [patch] Refuse a dev directory the popup can't use instead of crashing (Claude)
+- [patch] Number side-by-side diff lines from 1 (Claude)
+- [patch] Leave .git out of the repo and compare browsers (Claude)
+- [patch] Stop fetching a clone whose folder was deleted outside the app (Claude)
+- [patch] Keep the Accessibility menu's UI scale across restarts (Claude)
+
+## v1.5.7 (patch)
+
+Changes since v1.5.6:
+
+- [patch] Pop the diff pane's padding whether or not its child is visible (Claude)
+- [patch] Mask the GitHub owner token while it is typed (Claude)
+- [patch] Leave differing binaries out of the comparison instead of line-diffing them (Claude)
+
+## v1.5.7-pre.1 (prerelease)
+
+Changes since v1.5.6:
+
+- Bump ktsu.AppDataStorage, ktsu.CredentialCache and ktsu.Extensions (dependabot[bot])
+- Bump the ktsu group with 14 updates (dependabot[bot])
+
+## v1.5.6 (patch)
+
+Changes since v1.5.5:
+
+- Pin listing and comparing names with \<, \> or | now Semantics allows them (Claude)
+
 ## v1.5.5 (patch)
 
 Changes since v1.5.4:

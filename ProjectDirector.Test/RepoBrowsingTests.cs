@@ -66,6 +66,36 @@ public sealed class RepoBrowsingTests
 			entries.ToArray());
 	}
 
+	/// <summary>
+	/// Both browsers offer Propagate, Give/Take and X on every row they list, so listing <c>.git</c>
+	/// put a repository's object store one click away from being copied over or deleted.
+	/// </summary>
+	[TestMethod]
+	public void List_TheRepoRoot_LeavesOutTheGitDirectory()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, ".git", "objects"));
+
+		Collection<RelativePath> entries = RepoBrowsing.List(_repoA, string.Empty);
+
+		CollectionAssert.AreEquivalent(new[] { Entry("only"), Entry("src") }, entries.ToArray());
+	}
+
+	/// <summary>
+	/// A worktree or a submodule has a <c>.git</c> file rather than a folder, and it names the
+	/// repository that holds its history, so it is git's own storage just the same.
+	/// </summary>
+	[TestMethod]
+	public void List_ASubmoduleFolder_LeavesOutItsGitFile()
+	{
+		File.WriteAllText(Path.Join(_repoA, "src", ".git"), "gitdir: ../.git/modules/src\n");
+
+		Collection<RelativePath> entries = RepoBrowsing.List(_repoA, "src");
+
+		CollectionAssert.AreEquivalent(
+			new[] { Entry(Path.Join("src", "Inner")), Entry(Path.Join("src", "a.cs")) },
+			entries.ToArray());
+	}
+
 	[TestMethod]
 	public void List_AFolderTheRepoDoesNotHave_ReturnsNothing()
 	{
@@ -116,6 +146,34 @@ public sealed class RepoBrowsingTests
 		{
 			File.SetUnixFileMode(denied, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 		}
+	}
+
+	/// <summary>
+	/// The compare browser merged the two listings with <c>Union</c>, which appends the entries only
+	/// the compared repository has after all of the base's, so the rows offering Take sat out of order.
+	/// </summary>
+	[TestMethod]
+	public void Merge_EntriesOnlyTheComparedRepoHas_AreInNameOrder()
+	{
+		Collection<RelativePath> merged = RepoBrowsing.Merge(
+			[Entry("a.txt"), Entry("c.txt")],
+			[Entry("b.txt"), Entry("c.txt")]);
+
+		CollectionAssert.AreEqual(new[] { Entry("a.txt"), Entry("b.txt"), Entry("c.txt") }, merged.ToArray());
+	}
+
+	[TestMethod]
+	public void Merge_TheComparedRepoOnTheirOwn_KeepsFoldersAndFilesEachInNameOrderIgnoringCase()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoB, "src", "Alpha"));
+		File.WriteAllText(Path.Join(_repoB, "src", "B.cs"), "class B { }\n");
+
+		Collection<RelativePath> merged = RepoBrowsing.Merge(RepoBrowsing.List(_repoA, "src"), RepoBrowsing.List(_repoB, "src"));
+		RelativePath[] directories = [.. merged.Where(entry => RepoBrowsing.IsDirectory(entry, _repoA, _repoB))];
+		RelativePath[] files = [.. merged.Except(directories)];
+
+		CollectionAssert.AreEqual(new[] { Entry(Path.Join("src", "Alpha")), Entry(Path.Join("src", "Inner")) }, directories);
+		CollectionAssert.AreEqual(new[] { Entry(Path.Join("src", "a.cs")), Entry(Path.Join("src", "B.cs")) }, files);
 	}
 
 	[TestMethod]
@@ -175,11 +233,99 @@ public sealed class RepoBrowsingTests
 	}
 
 	[TestMethod]
+	public void Copy_AFolderWithContents_CopiesEveryFileAndSubfolder()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "docs", "guides", "empty"));
+		File.WriteAllText(Path.Join(_repoA, "docs", "index.md"), "# Index\n");
+		File.WriteAllText(Path.Join(_repoA, "docs", "guides", "start.md"), "# Start\n");
+
+		string? failure = RepoBrowsing.Copy(Entry("docs"), _repoA, _repoB);
+
+		Assert.IsNull(failure);
+		Assert.AreEqual("# Index\n", File.ReadAllText(Path.Join(_repoB, "docs", "index.md")));
+		Assert.AreEqual("# Start\n", File.ReadAllText(Path.Join(_repoB, "docs", "guides", "start.md")));
+		Assert.IsTrue(Directory.Exists(Path.Join(_repoB, "docs", "guides", "empty")));
+	}
+
+	[TestMethod]
+	public void Copy_AFolderHoldingGitStorage_LeavesItBehind()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "vendor", "lib", ".git"));
+		File.WriteAllText(Path.Join(_repoA, "vendor", "lib", ".git", "HEAD"), "ref: refs/heads/main\n");
+		File.WriteAllText(Path.Join(_repoA, "vendor", "sub.git.md"), "kept\n");
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "vendor", "module"));
+		File.WriteAllText(Path.Join(_repoA, "vendor", "module", ".git"), "gitdir: ../../.git/modules/module\n");
+		File.WriteAllText(Path.Join(_repoA, "vendor", "module", "code.cs"), "class C { }\n");
+
+		string? failure = RepoBrowsing.Copy(Entry("vendor"), _repoA, _repoB);
+
+		Assert.IsNull(failure);
+		Assert.IsFalse(Directory.Exists(Path.Join(_repoB, "vendor", "lib", ".git")));
+		Assert.IsFalse(File.Exists(Path.Join(_repoB, "vendor", "module", ".git")));
+		Assert.IsTrue(File.Exists(Path.Join(_repoB, "vendor", "module", "code.cs")));
+		Assert.IsTrue(File.Exists(Path.Join(_repoB, "vendor", "sub.git.md")));
+	}
+
+	[TestMethod]
+	public void Copy_AFolderWithALinkToItsParent_CopiesTheLinkRatherThanFollowingIt()
+	{
+		if (OperatingSystem.IsWindows())
+		{
+			Assert.Inconclusive("Creating a symbolic link needs Developer Mode or elevation on Windows.");
+		}
+
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "loop"));
+		File.WriteAllText(Path.Join(_repoA, "loop", "a.txt"), "a\n");
+		_ = Directory.CreateSymbolicLink(Path.Join(_repoA, "loop", "back"), "..");
+
+		string? failure = RepoBrowsing.Copy(Entry("loop"), _repoA, _repoB);
+
+		Assert.IsNull(failure);
+		Assert.IsTrue(File.Exists(Path.Join(_repoB, "loop", "a.txt")));
+		Assert.AreEqual("..", new DirectoryInfo(Path.Join(_repoB, "loop", "back")).LinkTarget);
+	}
+
+	[TestMethod]
+	public void Copy_AFolderOverAFileThatIsAlreadyThere_ReportsTheFailureAndKeepsTheFile()
+	{
+		_ = Directory.CreateDirectory(Path.Join(_repoA, "docs"));
+		File.WriteAllText(Path.Join(_repoA, "docs", "index.md"), "theirs\n");
+		_ = Directory.CreateDirectory(Path.Join(_repoB, "docs"));
+		File.WriteAllText(Path.Join(_repoB, "docs", "index.md"), "ours\n");
+
+		string? failure = RepoBrowsing.Copy(Entry("docs"), _repoA, _repoB);
+
+		Assert.IsNotNull(failure);
+		Assert.AreEqual("ours\n", File.ReadAllText(Path.Join(_repoB, "docs", "index.md")));
+	}
+
+	[TestMethod]
 	public void Copy_ASourceThatIsGone_ReportsTheFailureRatherThanThrowing()
 	{
 		string? failure = RepoBrowsing.Copy(Entry(Path.Join("src", "missing.cs")), _repoA, _repoB);
 
 		Assert.IsNotNull(failure);
+	}
+
+	[TestMethod]
+	public void List_NamesWithAngleBracketsOrAPipe_AreListedWithTheRest()
+	{
+		// Windows file systems cannot hold these names; Linux and macOS can.
+		if (OperatingSystem.IsWindows())
+		{
+			Assert.Inconclusive("Windows file systems cannot hold a file name containing '<', '>' or '|'.");
+			return;
+		}
+
+		// The semantic path types used to refuse these names, and the throw escaped List. The
+		// constructor lists the saved BaseRepo, so every launch crashed until the settings file
+		// was edited by hand (#540).
+		File.WriteAllText(Path.Join(_repoA, "notes <draft>.md"), "draft\n");
+		File.WriteAllText(Path.Join(_repoA, "a|b.txt"), "pipe\n");
+
+		Collection<RelativePath> entries = RepoBrowsing.List(_repoA, string.Empty);
+
+		Assert.AreEqual("a|b.txt, notes <draft>.md, only, src", string.Join(", ", entries));
 	}
 
 	[TestMethod]

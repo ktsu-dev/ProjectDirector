@@ -1,6 +1,6 @@
-## v1.5.5 (patch)
+## v1.5.14-pre.1 (prerelease)
 
-Changes since v1.5.4:
+Changes since v1.5.13:
 
-- [patch] Move to ImGui.App 4.0.0 and drop Silk.NET (Claude)
+- Bump the ktsu group with 8 updates (dependabot[bot])
 
