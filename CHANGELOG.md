@@ -1,3 +1,9 @@
+## v1.5.14 (patch)
+
+Changes since v1.5.13:
+
+- [patch] Save a queued settings change when the window closes (Claude)
+
 ## v1.5.14-pre.1 (prerelease)
 
 Changes since v1.5.13:
